@@ -20,9 +20,14 @@ docs/edge_cases.md
 docs/slides.md
 docs/build_docx.py
 docs/build_pptx.py
+docs/slides_final_round.md
+docs/slides_final_round.pdf
+docs/slides_final_round.pptx
+docs/build_final_round_pptx.py
+screenshots/final/
 docs/chat_history_*.md
 docs/~$*.docx
 docs/~$*.doc
-
+presentation/
 notes/
 -w
