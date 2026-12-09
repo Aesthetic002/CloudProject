@@ -30,7 +30,8 @@ Full design rationale lives in [docs/ephemeral_risk_detection_analysis.md](docs/
 | `modules/correlation/` | **DONE, verified** — entity graph + connected-component incidents, alert reduction 89%, 8/8 tests green |
 | `modules/risk_fusion/` | **DONE, verified** — fused raw score + OOF isotonic calibration + incident aggregation, precision@50 96%, 9/9 tests green |
 | `modules/llm_triage/` | **DONE, verified** — OpenAI gpt-4o-mini structured-output triage + existence-based cache (cost guard) + label-free templated fallback, 263 CRITICAL+HIGH incidents triaged live (100%), 10/10 tests green |
-| `modules/dashboard/` | **DONE, verified** — React 19 + Vite + Tailwind SOC console (ThreatLens design language) over static JSON exported from the pipeline; real-time replay simulation; `npm run build` green (2350 modules) |
+| `modules/dashboard/` | **DONE, verified** — React 19 + Vite + Tailwind SOC console (ThreatLens design language) over static JSON exported from the pipeline + Live Ops/KubernetesOps views; real-time replay simulation + WS stream; `npm run build` green |
+| `modules/api/` & `deploy/k8s/` | **DONE, verified** — FastAPI + WebSocket live backend (`/api/*`, `/ws/stream`), K8s remediation controller (live `kubectl` or simulated dry-run), live `audit.k8s.io/v1` ingestor, analyst TP/FP feedback loop, interactive AI Security Copilot, and Docker/K8s manifests (`deploy/k8s/`), 6/6 API tests green |
 
 **Next concrete step:** the pipeline (Stages 0–6) is complete. Remaining work is polish/eval, not new
 stages: optionally run the live OpenAI triage (`python -m modules.llm_triage.build` with a key) to
@@ -618,6 +619,13 @@ openai` for a green suite). **Live deploy:** <https://sentinel-rho-sooty.vercel.
 this session). **Remaining manual:** convert report.md→PDF (from inside `docs/` so figure paths
 resolve) and slides.md→PPTX via Claude; record the demo video; paste the video + GitHub URLs into the
 README/report/slides placeholders.
+
+### 2026-12-02 — Live FastAPI + WebSocket Backend, Kubernetes Ops & Remediation, Interactive Copilot, and Analyst Feedback
+Added four major production-grade enhancements while keeping the static JSON / Vercel offline path 100% compatible:
+1. **FastAPI + WebSocket Backend (`modules/api/server.py`)**: Serves `/api/health`, `/api/data/{dataset}`, `/api/feedback`, `/api/remediate`, `/api/k8s/ingest`, `/api/chat`, and live `WS /ws/stream` streaming normalized + cohort-resolved events via `enrich_stream()`.
+2. **Kubernetes Integration & Automated Remediation (`modules/api/k8s_remediator.py`, `deploy/k8s/`)**: Added production K8s manifests (`namespace.yaml`, `rbac.yaml`, `audit-policy.yaml`, `networkpolicy-quarantine.yaml`, `deployment.yaml`, `demo-workloads.yaml`, Dockerfiles + Nginx proxy), live `audit.k8s.io/v1` event ingestion/scoring, and one-click pod quarantine/deletion/RBAC revocation (executes live via `kubectl` if a cluster is connected, or dry-run verified otherwise).
+3. **Interactive AI Security Copilot (`modules/api/copilot.py`, `Chat.jsx`)**: Tool-augmented investigative assistant (`get_incident_details`, `search_incidents_by_mitre`, `compare_cohort_baseline`, `get_blast_radius`, `get_feedback_and_remediations`) with optional OpenAI live mode and deterministic offline fallback.
+4. **Analyst Feedback Loop (`RiskFindings.jsx`, `KubernetesOps.jsx`)**: True Positive / False Positive / Benign Autoscale verdicts persisted to `data/processed/analyst_feedback.json` (with `localStorage` fallback) and adaptive cohort suppression threshold recommendations.
 
 ## 4. Naming history (so nobody resurrects an old path)
 

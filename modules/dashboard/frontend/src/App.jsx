@@ -12,6 +12,7 @@ import Chat from "./pages/Chat";
 import Reports from "./pages/Reports";
 import Notifications from "./pages/Notifications";
 import Settings from "./pages/Settings";
+import KubernetesOps from "./pages/KubernetesOps";
 
 export default function App() {
   return (
@@ -27,6 +28,7 @@ export default function App() {
                 <Route path="resources" element={<ResourceExplorer />} />
                 <Route path="analytics" element={<Analytics />} />
                 <Route path="chat" element={<Chat />} />
+                <Route path="kubernetes" element={<KubernetesOps />} />
                 <Route path="reports" element={<Reports />} />
                 <Route path="notifications" element={<Notifications />} />
                 <Route path="settings" element={<Settings />} />

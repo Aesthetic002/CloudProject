@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { Bot, Send, Sparkles, ShieldAlert } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { Bot, Send, Sparkles, ShieldAlert, Wrench } from "lucide-react";
 import { useData } from "../lib/data";
 import { PageState } from "../components/shared";
-import { Card, Badge, Button } from "../components/ui";
+import { Card, Badge, Button, SeverityBadge } from "../components/ui";
 import { bandToLevel, cn } from "../lib/utils";
-import { SeverityBadge } from "../components/ui";
 
 export default function Chat() {
   const { data, loading, error } = useData();
@@ -16,43 +15,20 @@ export default function Chat() {
   );
 }
 
-/* Build a canned assistant answer about an incident from its triage narrative. */
-function narrate(inc) {
-  if (!inc) return null;
-  if (!inc.likely_intent) {
-    return {
-      text: `**${inc.incident_id}** is a LOW-band incident (fused risk ${inc.risk_score.toFixed(3)}). It was suppressed below the triage threshold, so no LLM narrative was generated. It groups ${inc.event_count} events with ${inc.tripwire_hits} tripwire hits.`,
-      inc,
-    };
-  }
-  const ev = (inc.key_evidence || []).map((e) => `- ${e}`).join("\n");
-  const gr = (inc.recommended_guardrails || []).map((g) => `- ${g}`).join("\n");
-  return {
-    text:
-      `**${inc.incident_id}** — ${inc.risk_band} (confidence ${Math.round((inc.confidence || 0) * 100)}%).\n\n` +
-      `**Likely intent:** ${inc.likely_intent}\n\n` +
-      (inc.disambiguation ? `**Why not benign:** ${inc.disambiguation}\n\n` : "") +
-      `**MITRE:** ${(inc.mitre || []).join(", ")}\n\n` +
-      `**Key evidence:**\n${ev}\n\n` +
-      `**Recommended guardrails:**\n${gr}`,
-    inc,
-  };
-}
-
-/* very small markdown-ish renderer: **bold** + newlines */
+/* very small markdown-ish renderer: **bold**, `code`, and newlines */
 function RichText({ text }) {
   return (
     <div className="space-y-1 text-sm leading-relaxed">
       {text.split("\n").map((line, i) => {
         if (!line.trim()) return <div key={i} className="h-1" />;
-        const parts = line.split(/(\*\*[^*]+\*\*)/g);
+        const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
         return (
           <p key={i}>
-            {parts.map((p, j) =>
-              p.startsWith("**") && p.endsWith("**")
-                ? <strong key={j}>{p.slice(2, -2)}</strong>
-                : <span key={j}>{p}</span>
-            )}
+            {parts.map((p, j) => {
+              if (p.startsWith("**") && p.endsWith("**")) return <strong key={j}>{p.slice(2, -2)}</strong>;
+              if (p.startsWith("`") && p.endsWith("`")) return <code key={j} className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{p.slice(1, -1)}</code>;
+              return <span key={j}>{p}</span>;
+            })}
           </p>
         );
       })}
@@ -62,28 +38,25 @@ function RichText({ text }) {
 
 function ChatBody({ incidents }) {
   const [params] = useSearchParams();
-  const byId = Object.fromEntries(incidents.map((i) => [i.incident_id, i]));
-  const topTriaged = incidents.filter((i) => i.likely_intent).slice(0, 6);
+  const navigate = useNavigate();
+  const { backendOnline, askCopilot } = useData();
+  const topTriaged = incidents.filter((i) => i.likely_intent).slice(0, 3);
 
   const [messages, setMessages] = useState([
     {
       role: "assistant",
-      text: "I'm your AI Risk Analyst. Ask me about any correlated incident, or pick a finding below and I'll explain the triage — likely intent, MITRE techniques, evidence, and guardrails.",
+      text: "I'm your **Interactive AI Risk Analyst**. Ask me about any incident (`INC-0002`), compare behavioral cohorts (`unknown` vs `hpa_autoscaler`), search MITRE techniques (`T1496`), or check remediation & analyst feedback status.",
     },
   ]);
   const [input, setInput] = useState("");
+  const [asking, setAsking] = useState(false);
   const scrollRef = useRef(null);
 
   // preseed from ?incident= (deep link from the Risk Findings drawer)
   useEffect(() => {
     const id = params.get("incident");
-    if (id && byId[id]) {
-      const n = narrate(byId[id]);
-      setMessages((m) => [
-        ...m,
-        { role: "user", text: `Explain incident ${id}.` },
-        { role: "assistant", text: n.text, citation: byId[id] },
-      ]);
+    if (id) {
+      send(`Why was ${id} flagged instead of benign autoscaling?`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -92,31 +65,50 @@ function ChatBody({ incidents }) {
     scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight);
   }, [messages]);
 
-  function answer(text) {
-    // match an incident id mentioned, else the highest-risk triaged incident
-    const idMatch = text.match(/INC-\d+/i);
-    let inc = idMatch ? byId[idMatch[0].toUpperCase()] : null;
-    if (!inc) inc = incidents.find((i) => i.likely_intent) || incidents[0];
-    return narrate(inc);
+  async function send(text) {
+    const t = (text ?? input).trim();
+    if (!t || asking) return;
+    setMessages((m) => [...m, { role: "user", text: t }]);
+    if (!text) setInput("");
+    setAsking(true);
+    try {
+      const res = await askCopilot(t, false);
+      setMessages((m) => [
+        ...m,
+        {
+          role: "assistant",
+          text: res.reply,
+          toolsUsed: res.tools_used || [],
+          citation: res.citation || null,
+          mode: res.mode,
+        },
+      ]);
+    } finally {
+      setAsking(false);
+    }
   }
 
-  function send(text) {
-    const t = (text ?? input).trim();
-    if (!t) return;
-    const n = answer(t);
-    setMessages((m) => [...m, { role: "user", text: t }, { role: "assistant", text: n.text, citation: n.inc }]);
-    setInput("");
-  }
+  const quickQueries = [
+    ...topTriaged.map((i) => ({ label: i.incident_id, prompt: `Why was ${i.incident_id} flagged?` })),
+    { label: "Cohort: unknown", prompt: "Compare cohort baseline for unknown" },
+    { label: "MITRE T1496", prompt: "Which incidents map to T1496?" },
+    { label: "Feedback & Remediations", prompt: "Show analyst feedback and remediation summary" },
+  ];
 
   return (
     <div className="flex h-[calc(100vh-7rem)] flex-col">
       <div className="mb-3 flex items-center gap-2">
         <div className="flex h-9 w-9 items-center justify-center rounded-btn bg-primary/10 text-primary"><Bot className="h-5 w-5" /></div>
         <div>
-          <h1 className="text-lg font-bold tracking-tight">AI Risk Analyst</h1>
-          <p className="text-xs text-muted-foreground">Grounded in Stage-5 triage narratives · offline / cached</p>
+          <h1 className="text-lg font-bold tracking-tight">AI Security Copilot</h1>
+          <p className="text-xs text-muted-foreground">
+            Tool-augmented investigation over correlated incidents, cohorts, &amp; K8s telemetry
+          </p>
         </div>
-        <Badge variant="success" className="ml-auto"><span className="h-1.5 w-1.5 rounded-full bg-success" /> gpt-4o-mini (cached)</Badge>
+        <Badge variant={backendOnline ? "success" : "primary"} className="ml-auto">
+          <span className={cn("h-1.5 w-1.5 rounded-full", backendOnline ? "bg-success" : "bg-primary")} />
+          {backendOnline ? "FastAPI Copilot Tools" : "Offline Investigative Tools"}
+        </Badge>
       </div>
 
       <Card className="flex min-h-0 flex-1 flex-col">
@@ -125,10 +117,18 @@ function ChatBody({ incidents }) {
             <div key={i} className={cn("flex", m.role === "user" ? "justify-end" : "justify-start")}>
               <div className={cn("max-w-[85%] rounded-card px-3.5 py-2.5",
                 m.role === "user" ? "bg-primary text-primary-foreground" : "border border-border bg-card")}>
+                {m.toolsUsed && m.toolsUsed.length > 0 && (
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                    <Wrench className="h-3 w-3 text-muted-foreground" />
+                    {m.toolsUsed.map((tool) => (
+                      <Badge key={tool} variant="outline" className="font-mono text-[10px]">{tool}</Badge>
+                    ))}
+                  </div>
+                )}
                 <RichText text={m.text} />
                 {m.citation && (
                   <button
-                    onClick={() => (window.location.href = `/app/findings?incident=${m.citation.incident_id}`)}
+                    onClick={() => navigate(`/app/findings?incident=${m.citation.incident_id}`)}
                     className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5 text-xs hover:border-ring"
                   >
                     <ShieldAlert className="h-3 w-3" />
@@ -143,13 +143,13 @@ function ChatBody({ incidents }) {
 
         {/* suggested prompts */}
         <div className="flex flex-wrap gap-2 border-t border-border p-3">
-          {topTriaged.map((i) => (
+          {quickQueries.map((q) => (
             <button
-              key={i.incident_id}
-              onClick={() => send(`Explain incident ${i.incident_id}.`)}
+              key={q.label}
+              onClick={() => send(q.prompt)}
               className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-1 text-xs hover:border-ring"
             >
-              <Sparkles className="h-3 w-3 text-primary" /> {i.incident_id}
+              <Sparkles className="h-3 w-3 text-primary" /> {q.label}
             </button>
           ))}
         </div>
@@ -160,10 +160,10 @@ function ChatBody({ incidents }) {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && send()}
-            placeholder="Ask about an incident, e.g. 'Explain INC-0515'…"
+            placeholder="Ask e.g. 'Why was INC-0002 flagged?', 'Compare cohort unknown', or 'Show T1496'…"
             className="h-10 flex-1 rounded-btn border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
-          <Button onClick={() => send()} className="h-10"><Send className="h-4 w-4" /></Button>
+          <Button onClick={() => send()} disabled={asking} className="h-10"><Send className="h-4 w-4" /></Button>
         </div>
       </Card>
     </div>

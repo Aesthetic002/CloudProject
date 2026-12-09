@@ -1,0 +1,32 @@
+# Kubernetes API Server Audit Policy for Sentinel Ephemeral Risk Detection
+# Mount into kube-apiserver with:
+#   --audit-policy-file=/etc/kubernetes/audit-policy.yaml
+#   --audit-log-path=/var/log/kubernetes/audit.log
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages:
+  - "RequestReceived"
+rules:
+  # Capture full requestObject for ephemeral pod, service & RBAC mutations
+  - level: RequestResponse
+    verbs: ["create", "delete", "patch", "update"]
+    resources:
+      - group: ""
+        resources: ["pods", "pods/exec", "services", "serviceaccounts"]
+      - group: "rbac.authorization.k8s.io"
+        resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+      - group: "apps"
+        resources: ["deployments", "replicasets"]
+      - group: "batch"
+        resources: ["jobs", "cronjobs"]
+
+  # Log token requests at Metadata level to correlate assumed identity sessions
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["serviceaccounts/token"]
+
+  # Suppress noisy read-only health checks
+  - level: None
+    users: ["system:kube-proxy"]
+    verbs: ["watch"]

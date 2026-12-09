@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine,
 } from "recharts";
-import { Play, Pause, RotateCcw, Radio, Clock, ShieldAlert, ScanLine } from "lucide-react";
+import { Play, Pause, RotateCcw, Radio, Clock, ShieldAlert, ScanLine, Wifi } from "lucide-react";
 import ReplayEngine from "../lib/ReplayEngine";
+import { useData } from "../lib/data";
 import { Badge } from "./ui";
 import { CHART, SOURCE_COLOR, axisProps, ChartTooltip } from "./charts";
 import { cn, fmtTime } from "../lib/utils";
@@ -15,22 +16,63 @@ function hhmm(iso) {
 }
 
 export default function ReplayPanel({ replay }) {
-  const engineRef = useRef(null);
+  const { backendOnline } = useData();
+  const [engine] = useState(() => new ReplayEngine(replay));
   const [snap, setSnap] = useState(null);
-
-  if (!engineRef.current) engineRef.current = new ReplayEngine(replay);
+  const [liveMode, setLiveMode] = useState(false);
+  const [wsEvents, setWsEvents] = useState([]);
+  const [wsStatus, setWsStatus] = useState("idle");
 
   useEffect(() => {
-    const engine = engineRef.current;
     const unsub = engine.subscribe(setSnap);
     // Autoplay from the start of the demo window on mount so the before/after
     // detection payoff is reached without a click (recorded-demo + live-link friendly).
     engine.reset();
     engine.play();
     return () => { unsub(); engine.destroy(); };
-  }, []);
+  }, [engine]);
 
-  const engine = engineRef.current;
+  useEffect(() => {
+    if (!liveMode) return;
+    if (backendOnline) {
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws/stream?limit=150&delay_ms=140`);
+      ws.onopen = () => setWsStatus("streaming");
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === "event") {
+            setWsEvents((prev) => [msg, ...prev].slice(0, 40));
+          } else if (msg.type === "complete") {
+            setWsStatus("complete");
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+      ws.onerror = () => setWsStatus("error");
+      ws.onclose = () => setWsStatus((s) => (s === "streaming" ? "complete" : s));
+      return () => ws.close();
+    }
+    // Offline fallback stream from replay.events
+    let idx = 0;
+    const sample = (replay.events || []).slice(0, 120);
+    const id = setInterval(() => {
+      if (idx >= sample.length) {
+        setWsStatus("complete");
+        clearInterval(id);
+        return;
+      }
+      const ev = sample[idx++];
+      setWsStatus("offline-stream");
+      setWsEvents((prev) => [
+        { seq: idx, ...ev },
+        ...prev,
+      ].slice(0, 40));
+    }, 160);
+    return () => clearInterval(id);
+  }, [liveMode, backendOnline, replay]);
+
   const range = snap?.range || "demo";
 
   // active-range bins; reveal each source value only once the clock passes the bin
@@ -79,17 +121,58 @@ export default function ReplayPanel({ replay }) {
           {["demo", "full"].map((r) => (
             <button
               key={r}
-              onClick={() => engine.setRange(r)}
+              onClick={() => { setLiveMode(false); setWsStatus("idle"); engine.setRange(r); }}
               className={cn("rounded-[6px] px-2.5 py-1 font-medium transition-all",
-                range === r ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
+                !liveMode && range === r ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
             >
               {r === "demo" ? "Demo Window" : "Full Timeline"}
             </button>
           ))}
+          <button
+            onClick={() => { setWsEvents([]); setWsStatus(backendOnline ? "connecting" : "offline-stream"); setLiveMode(true); }}
+            className={cn("inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 font-medium transition-all",
+              liveMode ? "bg-card text-primary shadow-sm" : "text-muted-foreground hover:text-foreground")}
+          >
+            <Wifi className="h-3.5 w-3.5" />
+            Live WS Stream
+          </button>
         </div>
       </div>
 
       <div className="p-4">
+        {liveMode ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-btn border border-border bg-surface px-3 py-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className={cn("h-2 w-2 rounded-full", wsStatus === "streaming" || wsStatus === "offline-stream" ? "bg-success animate-pulse" : "bg-primary")} />
+                <span className="font-medium">
+                  {backendOnline ? "Connected to FastAPI WebSocket (/ws/stream)" : "Offline Replay Stream (start FastAPI backend for live /ws/stream)"}
+                </span>
+              </div>
+              <Badge variant={backendOnline ? "success" : "outline"}>{wsStatus}</Badge>
+            </div>
+            <div className="max-h-72 overflow-y-auto scrollbar-thin rounded-btn border border-border divide-y divide-border">
+              {wsEvents.length === 0 ? (
+                <div className="p-6 text-center text-xs text-muted-foreground">Waiting for normalized telemetry events…</div>
+              ) : (
+                wsEvents.map((ev, idx) => (
+                  <div key={`${ev.record_id}-${idx}`} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs hover:bg-muted/40">
+                    <span className="font-mono text-muted-foreground w-10">#{ev.seq ?? idx}</span>
+                    <Badge variant="outline" className="font-mono">{ev.source}</Badge>
+                    <span className="font-mono font-medium">{ev.action}</span>
+                    <span className="text-muted-foreground truncate max-w-[180px]">{ev.principal_id || "—"}</span>
+                    <Badge variant={ev.cohort === "unknown" ? "danger" : "primary"}>{ev.cohort}</Badge>
+                    {ev.privileged && <Badge variant="danger">privileged</Badge>}
+                    {ev.exposed_open && <Badge variant="danger">0.0.0.0/0</Badge>}
+                    {ev.broad_rbac && <Badge variant="danger">broad-rbac</Badge>}
+                    <span className="ml-auto font-mono text-muted-foreground">{fmtTime(ev.event_time)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
         {/* live counters */}
         <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Counter icon={Clock} label="Virtual clock" value={snap ? fmtTime(snap.clockTime) : "—"} mono />
@@ -171,6 +254,8 @@ export default function ReplayPanel({ replay }) {
               Traditional scan misses this for {demoInc.detection_lag_hours}h
             </div>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

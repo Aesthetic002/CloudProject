@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Search, LayoutDashboard, ShieldAlert, Boxes, BarChart3, Bot,
-  FileText, Bell, Settings, CornerDownLeft, ArrowUp, ArrowDown, Server,
+  FileText, Bell, Settings, CornerDownLeft, ArrowUp, ArrowDown, Server, Container,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { useData } from "../../lib/data";
@@ -13,6 +13,7 @@ const pages = [
   { label: "Resource Explorer", to: "/app/resources", icon: Boxes, group: "Navigate" },
   { label: "Analytics", to: "/app/analytics", icon: BarChart3, group: "Navigate" },
   { label: "AI Risk Analyst", to: "/app/chat", icon: Bot, group: "Navigate" },
+  { label: "Kubernetes Ops", to: "/app/kubernetes", icon: Container, group: "Navigate" },
   { label: "Reports", to: "/app/reports", icon: FileText, group: "Navigate" },
   { label: "Notifications", to: "/app/notifications", icon: Bell, group: "Navigate" },
   { label: "Settings", to: "/app/settings", icon: Settings, group: "Navigate" },

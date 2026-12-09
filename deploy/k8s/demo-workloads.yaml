@@ -1,0 +1,44 @@
+# Demo workloads for contrasting benign controller-owned workloads vs. rogue ephemeral pods
+# in a local Minikube / Kind cluster.
+---
+# 1. Benign CronJob workload (has ownerReferences + complete metadata tags)
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: legit-metrics-sync
+  namespace: default
+  labels:
+    app: metrics-sync
+    env: prod
+    owner: platform
+    cost-center: cc-101
+spec:
+  schedule: "*/15 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: metrics-sync
+            env: prod
+            owner: platform
+            cost-center: cc-101
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: sync
+              image: busybox:1.36
+              command: ["sh", "-c", "echo syncing metrics && sleep 5"]
+---
+# 2. Rogue bare ephemeral pod (NO ownerReferences, sparse tags — triggers Sentinel tripwires)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: debug-ephemeral-probe
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: probe
+      image: alpine:3.19
+      command: ["sh", "-c", "sleep 300"]

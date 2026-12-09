@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation, useNavigate, Outlet } from "react-router-do
 import {
   LayoutDashboard, ShieldAlert, Boxes, BarChart3, Bot, FileText,
   Bell, Settings, Menu, Sun, Moon, ChevronsLeft, ChevronsRight,
-  LogOut, User, Command, CircleHelp, Search,
+  LogOut, User, Command, CircleHelp, Search, Container,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { useTheme } from "../../lib/theme";
@@ -26,6 +26,7 @@ function buildNav(metrics, unread) {
     {
       section: "Intelligence", items: [
         { to: "/app/chat", label: "AI Risk Analyst", icon: Bot, pill: "AI" },
+        { to: "/app/kubernetes", label: "Kubernetes Ops", icon: Container, pill: "K8s" },
         { to: "/app/reports", label: "Reports", icon: FileText },
       ]
     },

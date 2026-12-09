@@ -1,0 +1,16 @@
+# Template NetworkPolicy applied by Sentinel Remediation Controller
+# when isolating a suspicious ephemeral pod (quarantine_pod action).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sentinel-quarantine-default
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: sentinel-remediator
+spec:
+  podSelector:
+    matchLabels:
+      sentinel.quarantine: "true"
+  policyTypes:
+    - Ingress
+    - Egress

@@ -31,3 +31,5 @@ docs/~$*.doc
 presentation/
 notes/
 -w
+data/processed/analyst_feedback.json
+data/processed/remediations.json

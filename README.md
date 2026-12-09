@@ -140,6 +140,20 @@ The dashboard reads **static JSON** exported from the pipeline — no live model
 path, so it runs fully offline. The LLM triage (`gpt-4o-mini`) is pre-generated and cached; the
 `--no-llm` path and the whole test suite need no API key.
 
+### Run with Live FastAPI Backend & Kubernetes Ops
+
+To enable live WebSocket streaming (`/ws/stream`), real-time `audit.k8s.io/v1` log ingestion, one-click Kubernetes remediation, analyst feedback persistence, and the tool-augmented AI Copilot:
+
+```bash
+# Terminal 1: Start the FastAPI + WebSocket backend (port 8000)
+python -m modules.api.server
+
+# Terminal 2: Start the Vite React console (proxies /api and /ws -> :8000)
+cd modules/dashboard/frontend && npm run dev   # http://localhost:5173/app
+```
+
+Kubernetes deployment manifests, audit policies, and Minikube/Kind demo workloads are located in [`deploy/k8s/`](deploy/k8s/README.md).
+
 ### Deploy (Vercel)
 
 The frontend is a static Vite build with committed data JSON. On Vercel: set **Root Directory** to

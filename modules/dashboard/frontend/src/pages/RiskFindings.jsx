@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   LayoutGrid, List, X, ShieldAlert, Bot, Clock, Boxes, Users, Server,
-  GitBranch, Activity, ArrowRight, Camera,
+  GitBranch, Activity, ArrowRight, Camera, CheckCircle2, XCircle, Terminal, ShieldCheck,
 } from "lucide-react";
 import { useData } from "../lib/data";
 import { PageHeader, EmptyState, PageState } from "../components/shared";
@@ -23,6 +23,7 @@ export default function RiskFindings() {
 }
 
 function FindingsBody({ data }) {
+  const { feedbackMap, remediations } = useData();
   const incidents = data.incidents;
   const [params, setParams] = useSearchParams();
   const [view, setView] = useState("grid");
@@ -97,11 +98,27 @@ function FindingsBody({ data }) {
         <EmptyState icon={ShieldAlert} title="No findings match" description="Adjust your filters to see more incidents." />
       ) : view === "grid" ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {filtered.map((i) => <FindingCard key={i.incident_id} inc={i} onClick={() => open(i.incident_id)} />)}
+          {filtered.map((i) => (
+            <FindingCard
+              key={i.incident_id}
+              inc={i}
+              verdict={feedbackMap[i.incident_id]?.verdict}
+              remediated={remediations.some((r) => r.incident_id === i.incident_id)}
+              onClick={() => open(i.incident_id)}
+            />
+          ))}
         </div>
       ) : (
         <Card className="divide-y divide-border">
-          {filtered.map((i) => <FindingRow key={i.incident_id} inc={i} onClick={() => open(i.incident_id)} />)}
+          {filtered.map((i) => (
+            <FindingRow
+              key={i.incident_id}
+              inc={i}
+              verdict={feedbackMap[i.incident_id]?.verdict}
+              remediated={remediations.some((r) => r.incident_id === i.incident_id)}
+              onClick={() => open(i.incident_id)}
+            />
+          ))}
         </Card>
       )}
 
@@ -110,12 +127,26 @@ function FindingsBody({ data }) {
   );
 }
 
-function FindingCard({ inc, onClick }) {
+function VerdictPill({ verdict, remediated }) {
+  return (
+    <>
+      {verdict === "true_positive" && <Badge variant="danger">TP Confirmed</Badge>}
+      {verdict === "false_positive" && <Badge variant="success">False Positive</Badge>}
+      {verdict === "benign_autoscale" && <Badge variant="info">Benign Autoscale</Badge>}
+      {remediated && <Badge variant="primary">Remediated</Badge>}
+    </>
+  );
+}
+
+function FindingCard({ inc, verdict, remediated, onClick }) {
   return (
     <button onClick={onClick} className="group text-left">
       <Card className="h-full p-4 transition-all hover:border-ring hover:shadow-md">
-        <div className="mb-2 flex items-center justify-between">
-          <SeverityBadge level={bandToLevel(inc.risk_band)} />
+        <div className="mb-2 flex items-center justify-between gap-1">
+          <div className="flex flex-wrap items-center gap-1">
+            <SeverityBadge level={bandToLevel(inc.risk_band)} />
+            <VerdictPill verdict={verdict} remediated={remediated} />
+          </div>
           <span className="text-xs text-muted-foreground">#{inc.risk_rank}</span>
         </div>
         <div className="mb-1 line-clamp-2 text-sm font-semibold leading-snug">
@@ -135,15 +166,16 @@ function FindingCard({ inc, onClick }) {
   );
 }
 
-function FindingRow({ inc, onClick }) {
+function FindingRow({ inc, verdict, remediated, onClick }) {
   return (
     <button onClick={onClick} className="flex w-full items-center gap-4 p-3 text-left hover:bg-muted">
       <SeverityBadge level={bandToLevel(inc.risk_band)} />
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">{inc.likely_intent || `${inc.event_count} correlated events`}</div>
-        <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span className="font-mono">{inc.incident_id}</span><span>·</span>
           <span>{inc.event_count} events</span><span>·</span><span>{fmtTime(inc.end_time)}</span>
+          <VerdictPill verdict={verdict} remediated={remediated} />
         </div>
       </div>
       <span className="hidden font-mono text-xs text-muted-foreground sm:block">risk {inc.risk_score.toFixed(2)}</span>
@@ -152,8 +184,22 @@ function FindingRow({ inc, onClick }) {
   );
 }
 
+const REMEDIATION_OPTIONS = [
+  { id: "quarantine_pod", label: "Quarantine Pod (NetworkPolicy)" },
+  { id: "delete_pod", label: "Delete Ephemeral Pod" },
+  { id: "revoke_rbac", label: "Revoke RBAC Binding" },
+  { id: "isolate_namespace", label: "Isolate Namespace" },
+  { id: "revoke_sts_session", label: "Revoke STS / IAM Session" },
+];
+
 function FindingDrawer({ inc, onClose }) {
   const navigate = useNavigate();
+  const { feedbackMap, remediations, clusterInfo, submitFeedback, executeRemediation } = useData();
+  const [remAction, setRemAction] = useState(
+    inc.source_k8s_count > 0 ? "quarantine_pod" : "revoke_sts_session"
+  );
+  const [busy, setBusy] = useState(false);
+
   useEffect(() => {
     const onKey = (e) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -161,6 +207,27 @@ function FindingDrawer({ inc, onClose }) {
   }, [onClose]);
 
   const triaged = !!inc.likely_intent;
+  const currentFeedback = feedbackMap[inc.incident_id];
+  const incRemediations = remediations.filter((r) => r.incident_id === inc.incident_id);
+  const firstNs = (inc.namespaces || []).find(Boolean) || "default";
+  const firstRes = (inc.resource_ids || []).find(Boolean) || inc.incident_id.toLowerCase();
+  const firstPrin = (inc.principal_ids || []).find(Boolean) || "unknown";
+
+  async function runRemediation() {
+    setBusy(true);
+    try {
+      await executeRemediation({
+        incidentId: inc.incident_id,
+        action: remAction,
+        namespace: firstNs,
+        resourceId: firstRes,
+        principalId: firstPrin,
+        dryRun: !clusterInfo?.cluster_connected,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-[100] flex justify-end">
@@ -309,6 +376,76 @@ function FindingDrawer({ inc, onClose }) {
               </ul>
             </Section>
           )}
+
+          {/* Analyst Feedback Loop (Active Learning) */}
+          <div className="rounded-card border border-border bg-surface p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Analyst Feedback (Active Learning)
+              </span>
+              {currentFeedback && (
+                <Badge variant="primary" className="font-mono">{currentFeedback.verdict}</Badge>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant={currentFeedback?.verdict === "true_positive" ? "danger" : "outline"}
+                onClick={() => submitFeedback(inc.incident_id, "true_positive")}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" /> True Positive
+              </Button>
+              <Button
+                size="sm"
+                variant={currentFeedback?.verdict === "false_positive" ? "default" : "outline"}
+                onClick={() => submitFeedback(inc.incident_id, "false_positive")}
+              >
+                <XCircle className="h-3.5 w-3.5" /> False Positive
+              </Button>
+              <Button
+                size="sm"
+                variant={currentFeedback?.verdict === "benign_autoscale" ? "secondary" : "outline"}
+                onClick={() => submitFeedback(inc.incident_id, "benign_autoscale")}
+              >
+                Benign Autoscale
+              </Button>
+            </div>
+          </div>
+
+          {/* One-Click Kubernetes / IAM Remediation */}
+          <div className="rounded-card border border-border bg-surface p-4">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <Terminal className="h-3.5 w-3.5" /> Kubernetes &amp; IAM Remediation
+              </div>
+              <Badge variant={clusterInfo?.cluster_connected ? "success" : "outline"}>
+                {clusterInfo?.cluster_connected ? "live kubectl" : "dry-run verified"}
+              </Badge>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Select value={remAction} onChange={(e) => setRemAction(e.target.value)} className="flex-1 text-xs">
+                {REMEDIATION_OPTIONS.map((o) => (
+                  <option key={o.id} value={o.id}>{o.label}</option>
+                ))}
+              </Select>
+              <Button size="sm" onClick={runRemediation} disabled={busy}>
+                <ShieldCheck className="h-3.5 w-3.5" /> {busy ? "Applying…" : "Execute Remediation"}
+              </Button>
+            </div>
+            {incRemediations.length > 0 && (
+              <div className="mt-3 space-y-2">
+                {incRemediations.slice(0, 2).map((r) => (
+                  <div key={r.remediation_id} className="rounded-btn border border-border bg-card p-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-semibold text-primary">{r.remediation_id} · {r.action}</span>
+                      <Badge variant="success">{r.status}</Badge>
+                    </div>
+                    <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">{r.command}</pre>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* footer actions */}

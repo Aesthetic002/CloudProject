@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sentinel-security
+  labels:
+    app.kubernetes.io/part-of: sentinel-risk-detection
+    pod-security.kubernetes.io/enforce: restricted
