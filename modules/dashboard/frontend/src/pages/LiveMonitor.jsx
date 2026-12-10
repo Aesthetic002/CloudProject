@@ -145,7 +145,7 @@ function LiveBody({ snap, inject, toast }) {
         <Kpi icon={Radio} label="Flagged" value={fmtNum(funnel[1]?.value ?? 0)} sub={`${fmtNum(funnel[2]?.value ?? 0)} after suppression`} tone="text-primary" />
         <Kpi icon={ShieldAlert} label="Incidents" value={fmtNum(funnel[3]?.value ?? 0)} sub="time-gated graph components" tone="text-primary" />
         <Kpi icon={AlertTriangle} label="CRITICAL / HIGH" value={hi} sub={`${snap.bands?.CRITICAL || 0} critical`} tone="text-danger" />
-        <Kpi icon={Timer} label="Median detection latency" value={`${Math.round(snap.median_latency_s || 0)} s`} sub="record received → incident raised" tone="text-success" />
+        <Kpi icon={Timer} label="Median detection latency" value={snap.median_latency_s == null ? "—" : `${Math.round(snap.median_latency_s)} s`} sub={snap.median_latency_s == null ? "waiting for a newly arrived incident" : "record received → incident raised"} tone="text-success" />
       </div>
 
       <div className="grid gap-6 xl:grid-cols-3">
@@ -218,7 +218,7 @@ function LiveBody({ snap, inject, toast }) {
                     <td className="px-3 py-2 text-right font-mono tabular-nums">{i.risk_score.toFixed(2)}</td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums">{i.event_count}</td>
                     <td className="px-3 py-2 text-xs text-muted-foreground">{i.top_actions.join(", ")}<div className="text-[10px]">{Object.entries(i.sources).filter(([, v]) => v).map(([k, v]) => `${k}:${v}`).join(" · ")}</div></td>
-                    <td className="px-3 py-2 text-right font-mono text-xs tabular-nums">{Math.round(i.detection_latency_s)} s</td>
+                    <td className="px-3 py-2 text-right font-mono text-xs tabular-nums">{i.detection_latency_s == null ? <span className="text-muted-foreground" title="Formed from startup history before any live record arrived — no arrival→detection latency to measure">—</span> : `${Math.round(i.detection_latency_s)} s`}</td>
                   </tr>
                 ))}
                 {!(snap.incidents || []).length && <tr><td colSpan={6} className="px-3 py-8 text-center text-sm text-muted-foreground">No incidents yet — inject an attack or wait for the window to fill.</td></tr>}
