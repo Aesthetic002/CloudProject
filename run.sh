@@ -47,26 +47,29 @@ fi
 # 2. Full pipeline (deterministic, seed 1337)
 # ---------------------------------------------------------------------------
 if [[ "${SKIP_PIPELINE:-0}" != "1" ]]; then
-  echo "==> [1/7] Generating simulated logs        -> data/raw/"
+  echo "==> [1/8] Generating simulated logs        -> data/raw/"
   $PYTHON -m modules.data_simulation.generator.build
 
-  echo "==> [2/7] Ingest + enrich                  -> events_enriched.parquet"
+  echo "==> [2/8] Ingest + enrich                  -> events_enriched.parquet"
   $PYTHON -m modules.ingest_enrich.build
 
-  echo "==> [3/7] Detection (tripwires + ensemble) -> detections.parquet"
+  echo "==> [3/8] Detection (tripwires + ensemble) -> detections.parquet"
   $PYTHON -m modules.detection.build
 
-  echo "==> [4/7] Graph correlation                -> incidents.parquet"
+  echo "==> [4/8] Graph correlation                -> incidents.parquet"
   $PYTHON -m modules.correlation.build
 
-  echo "==> [5/7] Risk fusion (incident scoring)   -> incidents_scored.parquet"
+  echo "==> [5/8] Risk fusion (incident scoring)   -> incidents_scored.parquet"
   $PYTHON -m modules.risk_fusion.build
 
-  echo "==> [6/7] LLM triage (offline, --no-llm)   -> incidents_triaged.parquet"
+  echo "==> [6/8] LLM triage (offline, --no-llm)   -> incidents_triaged.parquet"
   $PYTHON -m modules.llm_triage.build --no-llm
 
-  echo "==> [7/7] Export dashboard JSON            -> frontend/public/data/*.json"
+  echo "==> [7/8] Export dashboard JSON            -> frontend/public/data/*.json"
   $PYTHON -m modules.dashboard.build
+
+  echo "==> [8/8] Paper evidence (figures + metrics) -> docs/paper/figures, public/data/paper.json"
+  $PYTHON -m modules.paper_evidence.build
 else
   echo "==> SKIP_PIPELINE=1 — skipping pipeline, using committed data JSON"
 fi

@@ -8,7 +8,36 @@ before a daily scan ever sees them. It discovers ephemeral assets, detects risky
 correlates events across cloud + Kubernetes + identity logs into incidents, scores them, and emits
 analyst-ready LLM triage narratives with MITRE mapping and remediation.
 
-**🔗 Live demo:** <https://sentinel-rho-sooty.vercel.app/app> · **📹 Demo video:** https://drive.google.com/file/d/1LnaYogPV3UaAyqidRE5TYY2Esaw8OCsU/view?usp=drivesdk **📄 Report:** [docs/report.md](docs/report.md)
+**🔗 Live demo:** <https://sentinel-rho-sooty.vercel.app/app> · **📹 Demo video:** https://drive.google.com/file/d/1LnaYogPV3UaAyqidRE5TYY2Esaw8OCsU/view?usp=drivesdk · **📄 Report:** [docs/report.md](docs/report.md) · **📑 IEEE paper:** [docs/paper/main.pdf](docs/paper/main.pdf) ([LaTeX](docs/paper/main.tex))
+
+### Paper ↔ project
+Every figure and table in the IEEE paper is regenerated from the pipeline outputs by one command, and
+appears again, with its data, source files and reproduce command, on the console's
+**Research Evidence** page (`/app/evidence`):
+
+```bash
+python -m modules.paper_evidence.build        # -> docs/paper/figures/*.pdf|png, data/processed/paper_metrics.json,
+                                              #    frontend/public/data/paper.json
+python -m pytest tests/test_paper_consistency.py -q   # asserts the paper's numbers equal the computed ones
+```
+
+| Paper element | Console | Code |
+|---|---|---|
+| Fig. 1 confusability | Research Evidence → Fig. 1 | `modules/paper_evidence/figures.py::fig_confusability` |
+| Fig. 2 architecture | Research Evidence → Fig. 2 | the six `modules/*` stages |
+| Fig. 3 incident graph INC-0002 | Research Evidence → Fig. 3 | `modules/correlation/graph/build_graph.py` |
+| Fig. 4 alert funnel | Research Evidence, Dashboard, Analytics | `modules/paper_evidence/metrics.py::compute_all` |
+| Fig. 5 / Table VI ablation | Research Evidence | `modules/*/evaluate.py` |
+| Fig. 6 precision/recall@K | Research Evidence | `modules/risk_fusion/fuse/aggregate.py` |
+| Fig. 7 calibration | Research Evidence | `modules/risk_fusion/fuse/calibrate.py` |
+| Fig. 8 lead time | Research Evidence, Dashboard replay | `modules/paper_evidence/metrics.py::latency_section` |
+| Tables II–V, VII, §VI-E | Research Evidence | see the traceability matrix on the page |
+
+### Live data
+Besides the labelled benchmark, the **Live Monitor** (`/app/live`) re-runs the same pipeline every few
+seconds over a rolling window of live events. Sources: a wall-clock simulated stream (default, with
+one-click attack injection), **AWS CloudTrail**, the **Kubernetes audit webhook** and the **Okta System
+Log**. Setup, connector credentials and further ideas are in [docs/live_data.md](docs/live_data.md).
 
 ---
 
@@ -29,7 +58,7 @@ analyst-ready LLM triage narratives with MITRE mapping and remediation.
 **Reports** — exportable analyst-ready incident reports.
 ![Reports](screenshots/05-reports.png)
 
-**Test suite** — every pipeline stage has a dedicated test module; the full suite passes end-to-end (50 tests).
+**Test suite** — every pipeline stage has a dedicated test module, plus live-engine and paper-consistency tests.
 ![Test suite](screenshots/06-tests.png)
 
 ---
@@ -87,16 +116,16 @@ Each row adds one differentiator; each earns its place. Measured against ground-
 | Tripwires only | 43.5% | 72.5% | 38% |
 | + Stage-1 anomaly ensemble | 31.1% | 84.2% | 0% |
 | + Stage-2 cohort suppression | 33.6% | 84.2% | 8% |
-| + Graph correlation | 24.1% | **100%** | **89%** |
-| + Risk fusion (incident, band ≥ HIGH) | **68.4%** | 99.5% | 89% |
+| + Graph correlation | 24.1% | **100%** | **88.6%** |
+| + Risk fusion (incident, band ≥ HIGH) | **68.4%** | 99.5% | 88.6% |
 
 **Headline numbers:** recall climbs **72% → 100%** (graph bridge-expansion recovers detections the
-model missed); alerts collapse **89%** (4,638 raw flags → 529 incidents); and the ranked queue hits
+model missed); alerts collapse **88.6%** (4,638 raw flags → 529 incidents); and the ranked queue hits
 **precision@50 = 96%** — the brief's prescribed risk-quality metric. Correlation accuracy vs injected
 `campaign_id`: V-measure **0.93**.
 
-**Alert-fatigue funnel:** 9,857 raw events → 3,517 flagged → 3,167 after suppression → **529
-correlated incidents** → 263 triaged. The SOC investigates 529 things, not 9,857.
+**Alert-fatigue funnel:** 9,857 raw events → 4,638 flagged (tripwires ∪ ensemble) → 4,288 after
+suppression → **529 correlated incidents** → 263 triaged (CRITICAL/HIGH). The SOC investigates 529 things, not 9,857.
 
 ---
 
@@ -127,8 +156,9 @@ python -m modules.correlation.build                 # → incidents.parquet
 python -m modules.risk_fusion.build                 # → incidents_scored.parquet
 python -m modules.llm_triage.build --no-llm         # → incidents_triaged.parquet (offline)
 python -m modules.dashboard.build                   # → frontend/public/data/*.json
+python -m modules.paper_evidence.build              # → paper figures + paper.json
 
-python -m pytest tests/ -q                           # 50 passed
+python -m pytest tests/ -q                           # full suite
 
 # Dashboard
 cd modules/dashboard/frontend && npm install && npm run dev   # http://localhost:5173/app
@@ -152,7 +182,9 @@ python -m modules.api.server
 cd modules/dashboard/frontend && npm run dev   # http://localhost:5173/app
 ```
 
-Kubernetes deployment manifests, audit policies, and Minikube/Kind demo workloads are located in [`deploy/k8s/`](deploy/k8s/README.md).
+The same server runs the **live engine** (`/api/live/*`, `WS /ws/live`) that powers `/app/live`; see
+[docs/live_data.md](docs/live_data.md) for connectors. Kubernetes deployment manifests, audit policies, the
+audit-webhook config and Minikube/Kind demo workloads are located in [`deploy/k8s/`](deploy/k8s/README.md).
 
 ### Deploy (Vercel)
 
@@ -166,11 +198,13 @@ links like `/app/findings` don't 404) while leaving `/data/*` static.
 ## Repository layout
 
 ```
-docs/        design doc (source of truth), problem statement, data research, figures/
+docs/        design doc (source of truth), problem statement, data research, figures/,
+             paper/ (IEEE LaTeX source, PDF, generated figures), live_data.md
 data/        raw/ (simulated logs + labels) · processed/ (enriched + scored parquet)
 modules/     data_simulation · ingest_enrich · detection · correlation ·
-             risk_fusion · llm_triage · dashboard (React frontend + JSON export)
-tests/       50-test pytest suite across all six stages
+             risk_fusion · llm_triage · dashboard (React frontend + JSON export) ·
+             paper_evidence (paper figures/metrics) · live (connectors + micro-batch engine) · api
+tests/       pytest suite: all six stages + live engine + paper consistency
 ```
 
 Built as a hackathon submission for the **Cloud Security Governance & Risk** track. Frameworks mapped:

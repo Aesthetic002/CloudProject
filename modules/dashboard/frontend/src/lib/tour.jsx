@@ -101,10 +101,11 @@ export function TourProvider({ children }) {
     d.drive();
   }, [navigate, pickIncidentId]);
 
-  // Auto-start on every page landing, after data has loaded.
+  // Auto-start when landing on the dashboard root, after data has loaded.
+  // Deep links (e.g. /app/live, /app/evidence) open directly without the tour.
   useEffect(() => {
     if (autoStartedRef.current || !data) return;
-    if (!window.location.pathname.startsWith("/app")) return;
+    if (!/^\/app\/?$/.test(window.location.pathname)) return;
     const t = setTimeout(() => {
       autoStartedRef.current = true;
       start();

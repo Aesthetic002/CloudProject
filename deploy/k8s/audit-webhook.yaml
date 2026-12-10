@@ -1,0 +1,38 @@
+# Kubernetes API-server audit webhook -> Sentinel live engine.
+#
+# The API server POSTs audit.k8s.io/v1 EventList batches to the webhook backend below; the
+# FastAPI route POST /api/live/k8s-audit normalizes them with the unchanged Stage-1 K8s
+# normalizer and folds them into the Live Monitor's rolling window.
+#
+# Use with kube-apiserver flags (Minikube / Kind / kubeadm control-plane static pod):
+#   --audit-policy-file=/etc/kubernetes/audit/audit-policy.yaml      (deploy/k8s/audit-policy.yaml)
+#   --audit-webhook-config-file=/etc/kubernetes/audit/audit-webhook.yaml
+#   --audit-webhook-mode=batch
+#   --audit-webhook-batch-max-wait=5s
+#
+# Minikube example:
+#   minikube start \
+#     --extra-config=apiserver.audit-policy-file=/etc/kubernetes/audit/audit-policy.yaml \
+#     --extra-config=apiserver.audit-webhook-config-file=/etc/kubernetes/audit/audit-webhook.yaml
+#   (copy both files into ~/.minikube/files/etc/kubernetes/audit/ before starting)
+#
+# The server address must be reachable from the control-plane node. For a local backend on the
+# host, use host.minikube.internal (Minikube) or the Docker host gateway IP (Kind).
+# In production, terminate TLS in front of the API and set certificate-authority / client
+# certificates instead of insecure-skip-tls-verify.
+apiVersion: v1
+kind: Config
+clusters:
+  - name: sentinel-live
+    cluster:
+      server: http://host.minikube.internal:8000/api/live/k8s-audit
+      # insecure-skip-tls-verify: true   # only when pointing at an https endpoint with a self-signed cert
+contexts:
+  - name: sentinel-live
+    context:
+      cluster: sentinel-live
+      user: kube-apiserver
+current-context: sentinel-live
+users:
+  - name: kube-apiserver
+    user: {}

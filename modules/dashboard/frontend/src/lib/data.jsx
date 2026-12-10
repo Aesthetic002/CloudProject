@@ -7,7 +7,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
  */
 const DataCtx = createContext(null);
 
-const FILES = ["incidents", "events", "metrics", "reports", "notifications", "replay"];
+const FILES = ["incidents", "events", "metrics", "reports", "notifications", "replay", "paper"];
 const LS_FEEDBACK = "sentinel_analyst_feedback_v1";
 const LS_REMEDIATIONS = "sentinel_remediations_v1";
 

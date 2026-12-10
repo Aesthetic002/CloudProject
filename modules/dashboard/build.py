@@ -220,6 +220,12 @@ def _spark(values, n=7):
     return vals
 
 
+def _last_delta(series):
+    """Real day-over-day change of a daily series (None when fewer than two days)."""
+    vals = [int(v) for v in series]
+    return vals[-1] - vals[-2] if len(vals) >= 2 else None
+
+
 def build_calibration(d, n_bins=10):
     """Reliability curve for the event-level calibrated probability `p_event`.
 
@@ -270,17 +276,18 @@ def build_metrics(d):
 
     # alert-fatigue funnel
     raw = int(len(enriched))
-    flagged = int(det["is_candidate"].sum())
-    suppressed = int(det["is_suppressed"].sum())
-    after_supp = flagged - suppressed
+    # Same definitions as the paper (Fig. 4) and modules/detection/evaluate.py:
+    # flagged = tripwire OR ensemble candidate; after suppression = predicted_risky (the graph seeds).
+    flagged = int((det["tripwire_hit"] | det["is_candidate"]).sum())
+    after_supp = int(det["predicted_risky"].sum())
     correlated = int(len(scored))
     triaged = int(len(d["triaged"]))
     funnel = [
         {"stage": "Raw events", "value": raw},
-        {"stage": "Flagged", "value": flagged},
+        {"stage": "Flagged (tripwires + ensemble)", "value": flagged},
         {"stage": "After suppression", "value": after_supp},
         {"stage": "Correlated incidents", "value": correlated},
-        {"stage": "Triaged", "value": triaged},
+        {"stage": "Triaged (CRITICAL/HIGH)", "value": triaged},
     ]
 
     # risk trend by day (incident start_time)
@@ -338,13 +345,17 @@ def build_metrics(d):
     return {
         "kpis": [
             {"id": "findings", "label": "Active Risk Findings", "value": crit + high,
-             "delta": 12, "trend": "up", "spark": _spark([t["critical"] + t["high"] for t in trend])},
+             "delta": _last_delta([t["critical"] + t["high"] for t in trend]), "delta_label": "vs. previous day",
+             "spark": _spark([t["critical"] + t["high"] for t in trend])},
             {"id": "resources", "label": "Ephemeral Resources", "value": n_resources,
-             "delta": 5, "trend": "up", "spark": _spark(list(daily_total.values()))},
-            {"id": "clusters", "label": "Connected Namespaces", "value": n_namespaces,
-             "delta": 0, "trend": "flat", "spark": _spark([n_namespaces] * 7)},
+             "delta": None, "delta_label": f"{n_principals:,} distinct principals",
+             "spark": _spark(list(daily_total.values()))},
+            {"id": "reduction", "label": "Alert Reduction", "value": f"{round(100 * (1 - correlated / flagged), 1)}%",
+             "delta": None, "delta_label": f"{flagged:,} flags -> {correlated} incidents",
+             "spark": _spark([raw, flagged, after_supp, correlated, triaged])},
             {"id": "critical", "label": "Critical Exposures", "value": crit,
-             "delta": 3, "trend": "up", "spark": _spark([t["critical"] for t in trend])},
+             "delta": _last_delta([t["critical"] for t in trend]), "delta_label": "vs. previous day",
+             "spark": _spark([t["critical"] for t in trend])},
         ],
         "principals_total": n_principals,
         "alert_fatigue": funnel,

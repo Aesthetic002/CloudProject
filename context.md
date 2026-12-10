@@ -27,10 +27,13 @@ Full design rationale lives in [docs/ephemeral_risk_detection_analysis.md](docs/
 | `modules/data_simulation/` | **DONE, verified** — generator + replay streamer + validator, all checks green |
 | `modules/ingest_enrich/` | **DONE, verified** — normalize + clean + cohorts + §5 features, 9/9 tests green |
 | `modules/detection/` | **DONE, verified** — tripwires + IF/ECOD ensemble + cohort suppression, 8/8 tests green |
-| `modules/correlation/` | **DONE, verified** — entity graph + connected-component incidents, alert reduction 89%, 8/8 tests green |
+| `modules/correlation/` | **DONE, verified** — entity graph + connected-component incidents, alert reduction 88.6%, 8/8 tests green |
 | `modules/risk_fusion/` | **DONE, verified** — fused raw score + OOF isotonic calibration + incident aggregation, precision@50 96%, 9/9 tests green |
 | `modules/llm_triage/` | **DONE, verified** — OpenAI gpt-4o-mini structured-output triage + existence-based cache (cost guard) + label-free templated fallback, 263 CRITICAL+HIGH incidents triaged live (100%), 10/10 tests green |
 | `modules/dashboard/` | **DONE, verified** — React 19 + Vite + Tailwind SOC console (ThreatLens design language) over static JSON exported from the pipeline + Live Ops/KubernetesOps views; real-time replay simulation + WS stream; `npm run build` green |
+| `modules/paper_evidence/` | **DONE, verified** — paper metrics + figures + `paper.json`; paper-consistency tests green |
+| `modules/live/` | **DONE, verified** — live micro-batch engine + simulated/CloudTrail/K8s-webhook/Okta connectors; live tests green |
+| `docs/paper/` | **DONE** — IEEEtran LaTeX + compiled PDF, numbers asserted by `tests/test_paper_consistency.py` |
 | `modules/api/` & `deploy/k8s/` | **DONE, verified** — FastAPI + WebSocket live backend (`/api/*`, `/ws/stream`), K8s remediation controller (live `kubectl` or simulated dry-run), live `audit.k8s.io/v1` ingestor, analyst TP/FP feedback loop, interactive AI Security Copilot, and Docker/K8s manifests (`deploy/k8s/`), 6/6 API tests green |
 
 **Next concrete step:** the pipeline (Stages 0–6) is complete. Remaining work is polish/eval, not new
@@ -627,6 +630,35 @@ Added four major production-grade enhancements while keeping the static JSON / V
 3. **Interactive AI Security Copilot (`modules/api/copilot.py`, `Chat.jsx`)**: Tool-augmented investigative assistant (`get_incident_details`, `search_incidents_by_mitre`, `compare_cohort_baseline`, `get_blast_radius`, `get_feedback_and_remediations`) with optional OpenAI live mode and deterministic offline fallback.
 4. **Analyst Feedback Loop (`RiskFindings.jsx`, `KubernetesOps.jsx`)**: True Positive / False Positive / Benign Autoscale verdicts persisted to `data/processed/analyst_feedback.json` (with `localStorage` fallback) and adaptive cohort suppression threshold recommendations.
 
+### 2026-12-10 — IEEE paper rewrite, paper↔project evidence layer, live-data engine
+Goal: make every figure/table/number in the IEEE paper reproducible from (and visible in) the project,
+and show the pipeline on live data instead of only the static benchmark.
+1. **Paper (`docs/paper/`)** — rewritten as IEEEtran LaTeX (`main.tex` → `main.pdf`, 7 pp.): one-line
+   author block (no USNs), single-thesis introduction, four-part related work, 37 verified references,
+   TikZ architecture figure, larger regenerated figures. **Corrected claims** against computed values:
+   flagged = tripwires ∪ ensemble = **4,638** (the old 3,517/3,167 funnel counted ensemble only),
+   alert reduction **88.6%**, ensemble-only recall 44.8%, ECE 0.0054, Brier 0.100 (raw 0.123), runtime
+   19.4 s for stages 1–4 (~509 events/s), median lead 15.5 h, INC-0230 caught 17.9 h before a daily scan.
+2. **`modules/paper_evidence/`** — `python -m modules.paper_evidence.build` computes every paper number
+   (`data/processed/paper_metrics.json`), renders Figs. 1/3–8 to `docs/paper/figures/` and exports
+   `frontend/public/data/paper.json` (metrics + paper↔code TRACE). `tests/test_paper_consistency.py`
+   asserts the computed values and that `main.tex` contains them.
+3. **Dashboard** — new **Research Evidence** page (`/app/evidence`): each paper figure/table re-plotted
+   from `paper.json` with a "how this was computed" panel (source files + reproduce command) and a
+   traceability matrix; paper PDF served at `/paper.pdf`. `dashboard/build.py` funnel fixed to the
+   tripwire∪candidate definition; KPI deltas are now real (fake +12/+5/+3 removed); added an
+   alert-reduction KPI. Guided tour now auto-starts only on `/app` (deep links no longer hijacked).
+4. **`modules/live/`** — micro-batch live engine (rolling 90-min window, tick 5 s) that re-runs the
+   unchanged Stage 1–4 functions; connectors: wall-clock simulated stream with attack injection
+   (default), AWS CloudTrail LookupEvents (boto3), Kubernetes audit webhook
+   (`deploy/k8s/audit-webhook.yaml` → `POST /api/live/k8s-audit`), Okta System Log, generic push
+   `POST /api/live/ingest/{source}`. API: `/api/live/snapshot|control|inject`, `WS /ws/live`. Isotonic
+   calibrator fitted once on benchmark labels (`data/processed/live_calibrator.json`). New **Live
+   Monitor** page (`/app/live`). Note: the live clock is real UTC, so off-hours windows disable cohort
+   suppression by design (UI shows a note). Docs + further ideas: `docs/live_data.md`.
+5. `run.sh` gained step 8 (paper evidence); `boto3` added to requirements; README updated (paper↔project
+   table, live data, corrected funnel). Tests: **68 passed** (50 stage + 6 api + 6 live + 6 paper-consistency); `vite build` green.
+
 ## 4. Naming history (so nobody resurrects an old path)
 
 ```
@@ -674,7 +706,8 @@ python -m modules.risk_fusion.evaluate                  # precision/recall@K + r
 python -m modules.llm_triage.build --no-llm             # -> data/processed/incidents_triaged.parquet (+ triage_cache/, offline)
 python -m modules.llm_triage.evaluate                   # coverage + provenance + canonical spot-check + ablation
 python -m modules.dashboard.build                       # -> modules/dashboard/frontend/public/data/*.json (Stage 6 export)
-python -m pytest tests/ -q                              # expect: 50 passed (6 stage0 + 9 stage1 + 8 stage2 + 8 stage3 + 9 stage4 + 10 stage5)
+python -m modules.paper_evidence.build                  # -> paper figures, paper_metrics.json, public/data/paper.json
+python -m pytest tests/ -q                              # expect: 68 passed (stages 0–5 + api + live + paper consistency)
 python modules/data_simulation/replay/stream.py --instant --limit 5   # sanity-check live replay
 cd modules/dashboard/frontend && npm install && npm run dev           # Stage 6 console at http://localhost:5173/app
 ```
@@ -682,7 +715,7 @@ Last confirmed: Stage 0 → 9,857 events (4,000/4,357/1,500 per source), 1,710 r
 canonical incidents present (`INC-A=40, INC-B=3, INC-C=7, INC-D=2`), 16/16 validator green. Stage 1 →
 9,857 enriched rows, label join 1:1, cohort accuracy 100% (non-unknown), confusability preserved.
 Stage 2 → full pipeline recall 84.2%, precision 33.6% (precision is won later by fusion), alert
-reduction 8%. Stage 3 → 4,288 flagged → 529 incidents, alert reduction 89%, correlation accuracy
+reduction 8%. Stage 3 → 4,288 after suppression → 529 incidents, alert reduction 88.6% (vs 4,638 flagged), correlation accuracy
 homogeneity 0.88 / completeness 0.99 / V-measure 0.93, recall lifted to 100% by bridge expansion.
 Stage 4 → 529 incidents scored (44 CRITICAL / 219 HIGH / 266 LOW), precision@50 96% (recovered from
 24% event-level), band≥HIGH P=68.4%/R=99.5%, calibration reliability predicted≈observed every bin.

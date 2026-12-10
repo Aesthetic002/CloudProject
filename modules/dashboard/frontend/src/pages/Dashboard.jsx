@@ -43,6 +43,7 @@ const KPI_ICON = {
   findings: ShieldAlert,
   resources: Boxes,
   clusters: Network,
+  reduction: Network,
   critical: AlertTriangle,
 };
 
@@ -61,9 +62,10 @@ function DashboardBody({ data, navigate }) {
   const { metrics, incidents, replay } = data;
   const funnel = metrics.alert_fatigue;
   const maxFunnel = Math.max(...funnel.map((f) => f.value));
-  const reduction = Math.round(
-    (1 - funnel[funnel.length - 2].value / funnel[0].value) * 100,
-  ); // raw -> incidents
+  // Same definition as the paper: raw flags (tripwires + ensemble) -> correlated incidents.
+  const reduction = (
+    (1 - funnel[funnel.length - 2].value / funnel[1].value) * 100
+  ).toFixed(1);
   const latest = [...incidents]
     .filter((i) => i.risk_band !== "LOW")
     .sort((a, b) => (b.end_time || "").localeCompare(a.end_time || ""))
@@ -92,32 +94,34 @@ function DashboardBody({ data, navigate }) {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {metrics.kpis.map((k) => {
           const Icon = KPI_ICON[k.id] || ShieldAlert;
-          const up = k.trend === "up";
+          const hasDelta = typeof k.delta === "number";
+          const up = hasDelta && k.delta > 0;
           return (
-            <Card key={k.id} className="p-4">
+            <Card key={k.id} className="group relative overflow-hidden p-4 transition-shadow hover:shadow-md">
+              <div className="pointer-events-none absolute -right-8 -top-8 h-24 w-24 rounded-full bg-primary/5 transition-transform group-hover:scale-125" />
               <div className="flex items-start justify-between">
                 <div className="flex h-9 w-9 items-center justify-center rounded-btn bg-primary/10 text-primary">
                   <Icon className="h-[18px] w-[18px]" />
                 </div>
                 <Sparkline data={k.spark} up={up} />
               </div>
-              <div className="mt-3 text-2xl font-bold">{fmtNum(k.value)}</div>
-              <div className="mt-0.5 flex items-center gap-1.5 text-sm text-muted-foreground">
-                <span>{k.label}</span>
+              <div className="mt-3 text-2xl font-bold tabular-nums">
+                {typeof k.value === "number" ? fmtNum(k.value) : k.value}
               </div>
+              <div className="mt-0.5 text-sm text-muted-foreground">{k.label}</div>
               <div className="mt-1 flex items-center gap-1">
-                {k.trend !== "flat" &&
+                {hasDelta && k.delta !== 0 &&
                   (up ? (
-                    <ArrowUpRight className="h-3.5 w-3.5 text-success" />
+                    <ArrowUpRight className="h-3.5 w-3.5 text-danger" />
                   ) : (
-                    <ArrowDownRight className="h-3.5 w-3.5 text-danger" />
+                    <ArrowDownRight className="h-3.5 w-3.5 text-success" />
                   ))}
-                <StatPill trend={k.trend}>
-                  {k.delta > 0 ? `+${k.delta}` : k.delta}
-                </StatPill>
-                <span className="text-xs text-muted-foreground">
-                  vs. prior window
-                </span>
+                {hasDelta && (
+                  <StatPill trend={up ? "down" : "up"}>
+                    {k.delta > 0 ? `+${k.delta}` : k.delta}
+                  </StatPill>
+                )}
+                <span className="text-xs text-muted-foreground">{k.delta_label}</span>
               </div>
             </Card>
           );
@@ -139,7 +143,7 @@ function DashboardBody({ data, navigate }) {
                 From raw events to correlated, triaged incidents.
               </p>
             </div>
-            <Badge variant="success">{reduction}% fewer alerts to triage</Badge>
+            <Badge variant="success">{reduction}% fewer alerts (flags → incidents)</Badge>
           </div>
           <div className="space-y-2.5">
             {funnel.map((f, i) => (

@@ -20,3 +20,5 @@ uvicorn[standard]>=0.30
 httpx>=0.27
 # Documentation: renders docs/report.md into the SG-styled docs/report.docx (docs/build_docx.py)
 python-docx>=1.1
+# Live connectors (optional): AWS CloudTrail LookupEvents poller (modules/live/sources.py)
+boto3>=1.34

@@ -5,6 +5,7 @@ This directory contains production-aligned manifests and container definitions t
 ## Contents
 - `Dockerfile.backend` / `Dockerfile.frontend` + `nginx.conf`: Container images for FastAPI (`sentinel-api`) and React UI (`sentinel-ui`).
 - `namespace.yaml` & `rbac.yaml`: `sentinel-security` namespace and least-privilege ServiceAccount (`sentinel-remediator`) for pod quarantine & RBAC cleanup.
+- `audit-webhook.yaml`: kube-apiserver audit **webhook** backend config — streams `EventList` batches to `POST /api/live/k8s-audit`, which feeds the Live Monitor (`/app/live`). See [docs/live_data.md](../../docs/live_data.md).
 - `audit-policy.yaml`: API server audit policy capturing full `RequestResponse` payloads for ephemeral pods, services, and RBAC changes.
 - `networkpolicy-quarantine.yaml`: Zero-egress/ingress isolation policy template used by one-click remediation.
 - `deployment.yaml`: Cluster Deployments and NodePort Service (`http://<node-ip>:30517/app`).
