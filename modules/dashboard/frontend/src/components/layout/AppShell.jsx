@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation, useNavigate, Outlet } from "react-router-do
 import {
   LayoutDashboard, ShieldAlert, Boxes, BarChart3, Bot, FileText,
   Bell, Settings, Menu, Sun, Moon, ChevronsLeft, ChevronsRight,
-  LogOut, User, Command, CircleHelp, Search, Container,
+  LogOut, User, Command, CircleHelp, Search, Container, Radio, FlaskConical,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { useTheme } from "../../lib/theme";
@@ -19,6 +19,7 @@ function buildNav(metrics, unread) {
       section: "Overview", items: [
         { to: "/app", label: "Dashboard", icon: LayoutDashboard, end: true },
         { to: "/app/findings", label: "Risk Findings", icon: ShieldAlert, badge: crit ? String(crit) : null },
+        { to: "/app/live", label: "Live Monitor", icon: Radio, pill: "LIVE" },
         { to: "/app/resources", label: "Resource Explorer", icon: Boxes },
         { to: "/app/analytics", label: "Analytics", icon: BarChart3 },
       ]
@@ -28,6 +29,11 @@ function buildNav(metrics, unread) {
         { to: "/app/chat", label: "AI Risk Analyst", icon: Bot, pill: "AI" },
         { to: "/app/kubernetes", label: "Kubernetes Ops", icon: Container, pill: "K8s" },
         { to: "/app/reports", label: "Reports", icon: FileText },
+      ]
+    },
+    {
+      section: "Research", items: [
+        { to: "/app/evidence", label: "Research Evidence", icon: FlaskConical, pill: "Paper" },
       ]
     },
     {
@@ -188,12 +194,12 @@ function Topbar({ setMobileOpen, onOpenPalette }) {
         <Dropdown
           trigger={
             <button className="flex items-center gap-2 rounded-btn p-0.5 pl-1 hover:bg-muted">
-              <Avatar name="Sumanth Hegde" className="h-8 w-8" />
+              <Avatar name="SOC Analyst" className="h-8 w-8" />
             </button>
           }
         >
           <div className="px-2.5 py-2">
-            <div className="text-sm font-semibold">Sumanth Hegde</div>
+            <div className="text-sm font-semibold">SOC Analyst</div>
             <div className="text-xs text-muted-foreground">analyst@sentinel.io</div>
             <Badge variant="primary" className="mt-1.5">Cloud Security Analyst</Badge>
           </div>

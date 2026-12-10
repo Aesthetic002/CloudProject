@@ -1,0 +1,394 @@
+\documentclass[conference]{IEEEtran}
+% Every number, table and figure in this paper is produced by
+%   python -m modules.paper_evidence.build
+% (figures -> docs/paper/figures/, metrics -> data/processed/paper_metrics.json) and is checked by
+%   tests/test_paper_consistency.py
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc,shapes.misc}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+\def\UrlBreaks{\do\/\do-\do.\do_}
+
+\graphicspath{{figures/}}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{3pt}
+
+\begin{document}
+
+\title{Ephemeral Cloud and Kubernetes Resource Risk Detection Using Behavioral Cohorts and Time-Gated Graph Correlation}
+
+\author{\IEEEauthorblockN{Adarsh Rao, Ganesh M, K. V. Daiwik, Hemanthkumar Bhat, and Nagaraja G. S.}
+\IEEEauthorblockA{\textit{Department of Computer Science and Engineering}, \textit{RV College of Engineering}, Bengaluru, India}}
+
+\maketitle
+
+\begin{abstract}
+Short-lived cloud assets such as continuous-integration build pods, spot instances, autoscaled containers and fifteen-minute federated sessions frequently terminate before a periodic security scan observes them. Rate-based detectors do not close this gap, because a legitimate autoscaling burst and a cryptocurrency-mining hijack issue the same application programming interface (API) calls at nearly the same rate. This paper presents Sentinel, a near-real-time detection and triage pipeline that operates jointly on AWS CloudTrail, Kubernetes audit and Okta identity-provider logs. Sentinel detects on operational context rather than on event volume: principals are assigned to behavioral cohorts so that newly created identities inherit a baseline immediately; deterministic tripwires are combined with an unsupervised Isolation Forest and ECOD ensemble followed by cohort-aware suppression; events are correlated in a time-gated, namespace-partitioned event graph; and risk is scored at the incident level, after clustering, with out-of-fold isotonic calibration, before high-severity incidents are summarized by a schema-constrained large language model (LLM). On a deterministic benchmark of 9{,}857 events in which every attack has a volume-matched benign twin, Sentinel raises recall from 72.5\% (tripwires alone) to 100\%, reduces 4{,}638 raw alerts to 529 incidents (88.6\%), attains 96\% precision at rank 50 with a maximum calibration error of 0.016, and reports the densest attack 17.9 hours before the next daily scan. The same pipeline also runs continuously on live log streams.
+\end{abstract}
+
+\begin{IEEEkeywords}
+anomaly detection, behavioral cohorts, cloud security, ephemeral resources, graph correlation, isotonic calibration, Kubernetes, large language models, MITRE ATT\&CK.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Elastic infrastructure has shortened the lifetime of cloud assets from months to minutes. Continuous-integration runners create build pods that exist for a few minutes, horizontal pod autoscalers add and remove replicas with demand, and federated Security Token Service (STS) sessions expire after fifteen minutes~\cite{burns2016borg,jonas2019serverless}. Security posture and inventory tools, however, still evaluate the environment on a daily or weekly schedule~\cite{nist80053,cisk8s}. This paper addresses a single problem that follows from this mismatch: \emph{a malicious short-lived resource must be detected while it exists, even though, at the level of individual events, it is indistinguishable from legitimate automation.}
+
+Consider an adversary who obtains a continuous-integration token, launches twenty untagged GPU spot instances for cryptocurrency mining at 03:14~UTC and terminates them ninety minutes later. A nightly scan never observes the instances, and a streaming detector that monitors the rate of \texttt{RunInstances} calls cannot separate the hijack from a legitimate autoscaling event of the same size. Detecting on event volume therefore either overwhelms Security Operations Center (SOC) analysts with false alarms~\cite{alahmadi2022falsepositives,sundaramurthy2015burnout} or misses the attack. Per-identity baselines do not resolve the ambiguity either, because a newly created pod or session has no history from which a baseline could be learned.
+
+The central observation of this work is that when volume cannot separate an attack from an autoscaler, context can: the missing resource tags, the off-hours timing, the absent controller owner and the session that links an identity-provider login to a cloud API call. Sentinel is built around this observation. Its contributions are:
+\begin{itemize}
+\item a twin-scenario benchmark in which every malicious burst has a benign counterpart of equal size and timing, so that no detector can succeed on volume alone;
+\item behavioral cohorts that replace per-identity baselines and treat an unmatched identity as an explicit signal;
+\item a two-stage detector that separates recall (tripwires and an unsupervised ensemble) from precision (cohort-aware suppression);
+\item a time-gated, namespace-partitioned event graph that correlates three log sources without merging unrelated controller activity;
+\item post-clustering, isotonically calibrated incident scoring with schema-constrained LLM triage; and
+\item a reproducible implementation in which every figure and table of this paper is regenerated from the pipeline outputs, together with live connectors for CloudTrail, Kubernetes audit webhooks and Okta.
+\end{itemize}
+
+\section{Related Work}
+\subsection{Cloud-Native and Kubernetes Security}
+Governance frameworks such as NIST SP~800-53~\cite{nist80053} and the CIS Kubernetes Benchmark~\cite{cisk8s} prescribe continuous monitoring and component inventory, but are commonly operationalized as periodic configuration checks. Shamim \emph{et~al.}~\cite{shamim2020xi} systematized eleven Kubernetes security practices from practitioner sources, and Rahman \emph{et~al.}~\cite{rahman2023misconfig} found 1{,}051 security misconfigurations in 2{,}039 open-source manifests. These studies concern static configuration rather than runtime behavior. KubeGuard~\cite{kubeguard2025} combines manifests and runtime logs with an LLM to recommend hardening policies; its objective is configuration posture, not the correlation of active attacks across cloud, cluster and identity logs, which is the objective of the present work.
+
+\subsection{Log-Based Anomaly Detection}
+Anomaly detection has a long history~\cite{chandola2009anomaly}. For system logs, He \emph{et~al.}~\cite{he2016experience} compared supervised and unsupervised detectors, and DeepLog~\cite{du2017deeplog} modeled log sequences with recurrent networks; Landauer \emph{et~al.}~\cite{landauer2020logclustering} surveyed log-clustering methods for security. Sequence models require stable entities with long histories, which ephemeral resources lack. Sentinel instead uses tabular, label-free outlier detectors: Isolation Forest~\cite{liu2008iforest}, its extended variant~\cite{hariri2021eif} and the parameter-free ECOD~\cite{li2023ecod}, implemented with scikit-learn~\cite{pedregosa2011sklearn} and PyOD~\cite{zhao2019pyod}, over cohort-relative context features.
+
+\subsection{Alert Correlation and Provenance Graphs}
+Classical alert correlation reconstructs attack scenarios from prerequisites and consequences~\cite{ning2002correlation}, clusters alarms by root cause~\cite{julisch2003clustering} or combines several correlation components~\cite{valeur2004correlation}. Provenance-graph systems such as SLEUTH~\cite{hossain2017sleuth} and HOLMES~\cite{milajerdi2019holmes} correlate host audit events in real time, NoDoze~\cite{hassan2019nodoze} ranks alerts by the rarity of their provenance paths, and tactical provenance analysis~\cite{hassan2020tactical} condenses graphs around tactic-level alerts. GraphWeaver~\cite{freitas2024graphweaver} correlates alerts at billion scale in Microsoft Defender XDR through shared entities. When applied to Kubernetes audit logs, entity-centric graphs encounter a specific difficulty: system controllers such as \texttt{replicaset-controller} touch thousands of unrelated pods, so a timeless principal vertex merges unrelated bursts into one oversized incident. Sentinel places events at the vertices and enforces time and namespace bounds when edges are created.
+
+\subsection{Alert Fatigue, Calibration and LLM-Assisted Triage}
+SOC analysts report that most alarms they review are benign~\cite{alahmadi2022falsepositives}, and alert volume contributes to analyst burnout~\cite{sundaramurthy2015burnout}; ranking quality therefore matters more than flag-set precision. Calibrated probabilities make ranked scores interpretable: Platt scaling~\cite{platt1999probabilistic}, isotonic regression~\cite{zadrozny2002transforming} and their comparisons~\cite{niculescu2005predicting,guo2017calibration} are standard, and Sentinel applies isotonic regression out of fold. Recent work uses LLMs to draft triage notes: Zhao \emph{et~al.}~\cite{zhao2025triage} emphasize auditable reasoning, whereas Kramer \emph{et~al.}~\cite{kramer2025llmir} report, from 18 analysts and 50 incidents, that autonomous summaries omitted critical details in 35\% of cases and contained factual errors in 42\%. Sentinel therefore never requests free-form prose over raw logs; the model receives a pre-correlated evidence bundle and must satisfy a strict JSON schema with validated MITRE ATT\&CK~\cite{mitreattack} identifiers.
+
+\section{Problem Formulation and Threat Model}
+The target environment is an enterprise that operates more than 500 Kubernetes workloads together with elastic AWS compute and Okta federated sign-on. Table~\ref{tab:assumptions} lists four assumptions of conventional security tooling and the manner in which ephemeral infrastructure violates each.
+
+\begin{table}[!t]
+\caption{Conventional Security Assumptions Versus Ephemeral Reality}
+\label{tab:assumptions}
+\centering\footnotesize
+\begin{tabular}{@{}p{1.45cm}p{2.95cm}p{3.05cm}@{}}
+\toprule
+\textbf{Dimension} & \textbf{Conventional assumption} & \textbf{Ephemeral reality} \\
+\midrule
+Asset lifetime & Durable hosts; a daily inventory suffices & Minutes to hours; a daily scan misses the asset \\
+Forensic state & The resource persists during triage & Terminated before triage; logs are the only evidence \\
+Identity baseline & Long-lived accounts with stable history & 15-min STS sessions with no prior history \\
+Alert volume & Per-alert manual review scales & Autoscalers and CI emit thousands of burst events \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The threat model contains four canonical attacks. In \emph{INC-A (cryptocurrency-mining hijack)}, a compromised CI service account launches 20 untagged GPU and compute spot instances with public addresses at 03:14~UTC and terminates them 90 minutes later. In \emph{INC-B (exposed debug pod)}, a bare pod without \texttt{ownerReferences} runs with \texttt{privileged: true} behind a NodePort open to \texttt{0.0.0.0/0} for 11 minutes. In \emph{INC-C (federated PII exfiltration)}, an Okta login is followed by \texttt{AssumeRoleWithWebIdentity} and three off-hours S3 \texttt{GetObject} calls on a PII prefix within one session. In \emph{INC-D (buried credential theft)}, a single broad role-binding event occurs during a 40-pod benign autoscaling burst.
+
+Fig.~\ref{fig:confusability} quantifies why volume-based detection fails. Legitimate autoscaling events (mean burst rate 13.9) and hijack events (mean 10.8) occupy the same range of burst rates, whereas tag completeness (0.54 versus 0.00), off-hours activity (0.08 versus 0.83), spot usage (0.00 versus 0.50) and missing controller ownership (0.30 versus 1.00) separate the two populations.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{fig_confusability}
+\caption{Confusability of legitimate autoscaling bursts ($n=2{,}691$) and cryptocurrency-mining hijacks ($n=692$). (a)~Burst-rate distributions overlap, so a volume detector cannot separate them. (b)~Context metadata separates the two populations.}
+\label{fig:confusability}
+\end{figure*}
+
+\begin{figure*}[!t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\sffamily\small,
+  src/.style={draw=gray!70, dashed, rounded corners=3pt, fill=gray!6, minimum height=0.95cm, text width=2.7cm, align=center},
+  stage/.style={draw=#1!70!black, very thick, rounded corners=4pt, fill=#1!10, minimum height=2.25cm, text width=2.55cm, align=center, inner sep=3pt},
+  art/.style={font=\sffamily\scriptsize\itshape, text=gray!80!black},
+  arr/.style={-{Stealth[length=2.6mm]}, very thick, draw=gray!70!black},
+]
+\node[src] (ct)  at (0,  1.35) {\textbf{AWS CloudTrail}\\ \scriptsize management events};
+\node[src] (k8s) at (0,  0)    {\textbf{Kubernetes audit}\\ \scriptsize audit.k8s.io/v1};
+\node[src] (idp) at (0, -1.35) {\textbf{Okta System Log}\\ \scriptsize IdP sessions};
+\node[stage=teal]   (s1) at (3.45, 0) {\textbf{1. Ingest \& enrich}\\[2pt] \scriptsize unified schema\\ behavioral cohorts\\ 8 context features};
+\node[stage=blue]   (s2) [right=0.62cm of s1] {\textbf{2. Detect}\\[2pt] \scriptsize 5 tripwires (HIGH floor)\\ IF + ECOD ensemble\\ cohort suppression};
+\node[stage=violet] (s3) [right=0.62cm of s2] {\textbf{3. Correlate}\\[2pt] \scriptsize event-node graph\\ time-gated typed edges\\ 1-hop bridges};
+\node[stage=orange] (s4) [right=0.62cm of s3] {\textbf{4. Score}\\[2pt] \scriptsize weighted raw risk\\ OOF isotonic $p(e)$\\ incident max/mean};
+\node[stage=red]    (s5) [right=0.62cm of s4] {\textbf{5. LLM triage}\\[2pt] \scriptsize strict JSON schema\\ MITRE regex check\\ cache + fallback};
+\node[stage=gray]   (s6) [right=0.62cm of s5] {\textbf{6. SOC console}\\[2pt] \scriptsize ranked queue\\ replay \& live monitor\\ research evidence};
+\foreach \s in {ct,k8s,idp} \draw[arr] (\s.east) -- (s1.west);
+\draw[arr] (s1) -- (s2); \draw[arr] (s2) -- (s3); \draw[arr] (s3) -- (s4); \draw[arr] (s4) -- (s5); \draw[arr] (s5) -- (s6);
+\node[art, below=2pt of s1] {9{,}857 events};
+\node[art, below=2pt of s2] {4{,}288 seeds};
+\node[art, below=2pt of s3] {529 incidents};
+\node[art, below=2pt of s4] {44 CRIT / 219 HIGH};
+\node[art, below=2pt of s5] {263 triaged};
+\node[art, below=2pt of s6] {static JSON / WebSocket};
+\node[draw=orange!80!black, fill=orange!8, rounded corners=3pt, font=\sffamily\scriptsize, align=center, text width=5.2cm]
+  at ($(s3.north)!0.5!(s4.north)+(0,0.62)$) {risk is scored \textbf{after} clustering: weak events from one session become one strong incident};
+\end{tikzpicture}}
+\caption{Sentinel architecture. Six independent stages exchange Parquet artifacts in batch mode; in live mode the same functions are re-executed every few seconds over a rolling window. Counts beneath each stage refer to the benchmark of Section~\ref{sec:dataset}.}
+\label{fig:architecture}
+\end{figure*}
+
+\section{System Architecture and Methodology}
+Sentinel consists of six stages (Fig.~\ref{fig:architecture}), each of which reads the artifact written by its predecessor. One ordering rule is fixed: risk is scored at the incident level after clustering and never before, because several individually weak events from one session become decisive only once the graph links them.
+
+\subsection{Ingestion, Normalization and Behavioral Cohorts}
+Native CloudTrail records, \texttt{audit.k8s.io/v1} events and Okta System Log entries are mapped to one table carrying the timestamp, principal, namespace, resource, source address and session identifiers. Because ephemeral identities have no history, a rule-based resolver assigns each principal to a functional cohort in priority order: Kubernetes service account, IAM role or invoking service, identity-provider e-mail prefix and, finally, source-address CIDR. Known principals fall into one of four cohorts (\texttt{ci\_runner}, \texttt{hpa\_autoscaler}, \texttt{human\_dev}, \texttt{scheduled\_lambda}) and inherit that cohort's baseline immediately. Principals that match no rule are labeled \texttt{unknown} rather than forced into the nearest cohort; in the benchmark, all 629 events of this cohort are risky. Eight context features are computed per event: five-minute burst rate, principal novelty, tag completeness, privilege level, public-exposure flag, off-hours flag, exposure window and cohort-relative deviation.
+
+\subsection{Two-Stage Detection with Deterministic Tripwires}
+Five deterministic tripwires impose a non-suppressible HIGH severity floor (Table~\ref{tab:tripwires}). Stage~1 is a recall-oriented, label-free ensemble of Isolation Forest~\cite{liu2008iforest} (200 trees, contamination 0.30, seed 1337) and ECOD~\cite{li2023ecod} over the standardized features. Their min--max normalized scores are averaged:
+\begin{equation}
+S_{\mathrm{ens}}(e)=\tfrac{1}{2}\,\mathrm{norm}\big(S_{\mathrm{IF}}(e)\big)+\tfrac{1}{2}\,\mathrm{norm}\big(S_{\mathrm{ECOD}}(e)\big),
+\label{eq:ens}
+\end{equation}
+and events at or above the 65th percentile of $S_{\mathrm{ens}}$ (3{,}517 events) become candidates. Stage~2 restores precision without labels: a non-tripwire candidate is suppressed when it belongs to a known cohort, lies within that cohort's normal deviation range, carries the expected tags and occurs within the cohort's active hours. The union of tripwire hits and candidates contains 4{,}638 events, of which 4{,}288 remain after suppression and act as graph seeds.
+
+\begin{table}[!t]
+\caption{Deterministic Tripwires on the Benchmark}
+\label{tab:tripwires}
+\centering\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Rule} & \textbf{Hits} & \textbf{Precision} \\
+\midrule
+NodePort open to \texttt{0.0.0.0/0} & 129 & 100.0\% \\
+Bare privileged pod (no owner) & 129 & 100.0\% \\
+Burst $>10$ resources in 5 min & 1{,}966 & 17.9\% \\
+Broad RBAC grant (cluster-admin, wildcard) & 1 & 100.0\% \\
+Principal in \texttt{unknown} cohort & 629 & 100.0\% \\
+\midrule
+Union of all rules & 2{,}854 & 43.5\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Time-Gated Event-Node Graph Correlation}
+Sentinel builds an undirected multigraph $G=(V,E)$ in NetworkX~\cite{hagberg2008networkx} in which every vertex is a single log event. Placing events at the vertices allows time and namespace gates to be enforced when an edge is created, which prevents shared system controllers from chaining unrelated bursts. Edges follow the five typed rules of Table~\ref{tab:edges}, and every edge must have at least one seed endpoint, so that an unflagged event is admitted only as a one-hop bridge. Connected components form incidents. Fig.~\ref{fig:graph} shows incident INC-0002, in which an Okta login, an STS \texttt{AssumeRoleWithWebIdentity} call and three S3 \texttt{GetObject} calls from two log sources are joined by session, shared-event and principal edges.
+
+\begin{table}[!t]
+\caption{Time-Gated Typed Edge Specifications}
+\label{tab:edges}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}\begin{tabular}{@{}p{2.45cm}p{2.25cm}p{1.05cm}r@{}}
+\toprule
+\textbf{Edge type} & \textbf{Linkage key} & \textbf{Window} & \textbf{Incidents} \\
+\midrule
+\texttt{same\_principal} & principal, namespace & 30 min & 390 \\
+\texttt{same\_session} & session name & 30 min & 180 \\
+\texttt{external\_sess.} & external session ID & 30 min & 0 \\
+\texttt{shared\_event} & shared event ID & ungated & 145 \\
+\texttt{same\_resource} & resource, principal & 120 min & 146 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig_incident_graph}
+\caption{Cross-source incident INC-0002 (HIGH, risk 0.60) as constructed by the production graph builder. Vertices are events; edges are the typed links that joined them.}
+\label{fig:graph}
+\end{figure}
+
+\subsection{Post-Clustering Risk Fusion and Isotonic Calibration}
+Each event first receives a label-free raw risk from fixed weights over the ensemble score $A(e)$, the tripwire signal $S(e)$, network exposure $X(e)$, privilege $P(e)$ and novelty $N(e)$:
+\begin{equation}
+\begin{aligned}
+R_{\mathrm{raw}}(e)={}&0.30A(e)+0.25S(e)+0.20X(e)\\
+&+0.10P(e)+0.15N(e).
+\end{aligned}
+\label{eq:raw}
+\end{equation}
+The raw score is mapped to a probability $p(e)\in[0,1]$ by five-fold stratified out-of-fold isotonic regression~\cite{zadrozny2002transforming}; stratification preserves the 17.3\% risky ratio in every fold, and no event is scored by a model that observed its label. Labels are used only at this step and for evaluation. For an incident $I$,
+\begin{equation}
+R_{\mathrm{inc}}(I)=0.7\max_{e\in I}p(e)+0.3\,\operatorname*{mean}_{e\in I}p(e).
+\label{eq:inc}
+\end{equation}
+The maximum term allows one decisive event to raise the incident, and the mean term damps isolated noise. Incidents are banded as CRITICAL ($\geq0.80$), HIGH ($\geq0.60$), MEDIUM ($\geq0.35$) or LOW, and any tripwire hit enforces at least HIGH.
+
+\subsection{Schema-Constrained LLM Triage}
+CRITICAL and HIGH incidents are summarized by \texttt{gpt-4o-mini} at temperature zero with strict JSON-schema decoding (\texttt{strict: true}, no additional properties) and six required fields: likely intent, confidence, MITRE techniques, key evidence, disambiguation from the benign twin, and recommended guardrails such as service control policies or OPA/Kyverno rules. Responses are re-validated locally, including the expression \texttt{T\textbackslash d\{4\}(\textbackslash .\textbackslash d\{3\})?} for technique identifiers; failures are retried with exponential back-off and otherwise replaced by a deterministic template. Validated responses are cached by evidence hash, so that repeated runs incur no API cost.
+
+\subsection{Live Ingestion and SOC Console}
+For continuous operation, connectors emit records in each provider's native schema: CloudTrail \texttt{LookupEvents} polling~\cite{awscloudtrail}, a Kubernetes audit webhook backend~\cite{k8saudit} and Okta System Log polling. A live engine re-executes Stages~1--4 every few seconds over a rolling window, reusing the benchmark-fitted calibrator because live data carry no labels. A React console presents the ranked queue, a virtual-clock replay against a daily scan, the live monitor and a research-evidence view that renders every figure and table of this paper from the same metrics file.
+
+\section{Dataset and Twin-Scenario Benchmark}
+\label{sec:dataset}
+Public multi-cloud audit logs with labeled cross-source campaigns are not available because of enterprise confidentiality. A deterministic, ground-truth-first generator (seed 1337) was therefore constructed; it emits 9{,}857 events over five days in native CloudTrail, \texttt{audit.k8s.io/v1} and Okta schemas (Table~\ref{tab:dataset}). A 16-check validator verifies schema compliance, the risky ratio, cross-source join keys and the presence of the four canonical incidents. Every malicious scenario has a benign twin with identical burst size and timing offsets that differs only in context metadata. Ground-truth fields (\texttt{is\_risky}, \texttt{scenario\_type}, \texttt{severity}, \texttt{campaign\_id}) are stored in a separate sidecar that detection and correlation never read.
+
+\begin{table}[!t]
+\caption{Multi-Source Benchmark (Seed 1337, Five Days)}
+\label{tab:dataset}
+\centering\footnotesize
+\begin{tabular}{@{}llrp{2.55cm}@{}}
+\toprule
+\textbf{Source} & \textbf{Schema} & \textbf{Events} & \textbf{Key fields} \\
+\midrule
+AWS CloudTrail & CloudTrail JSON & 4{,}000 & eventName, userIdentity, tags, sharedEventID \\
+Kubernetes & audit.k8s.io/v1 & 4{,}357 & verb, objectRef, ownerReferences, privileged \\
+Okta & System Log & 1{,}500 & eventType, actor, externalSessionId \\
+\midrule
+\textbf{Total} & Parquet & 9{,}857 & 8{,}147 benign, 1{,}710 risky (17.3\%) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Experimental Results}
+\subsection{End-to-End Scorecard}
+Table~\ref{tab:scorecard} compares Sentinel with the targets of the problem brief, and Fig.~\ref{fig:funnel} shows the alert-reduction funnel. Raw alerts fall by 88.6\%, from 4{,}638 flagged events to 529 incidents, and the 263 CRITICAL and HIGH incidents are forwarded to triage. Cluster alignment with the ground-truth \texttt{campaign\_id} yields a V-measure~\cite{rosenberg2007vmeasure} of 0.93 (homogeneity 0.88, completeness 0.99). Stages~1--4 process the benchmark in 19.4~s (about 509 events/s) on a four-core virtual machine without a GPU.
+
+\begin{table}[!t]
+\caption{End-to-End Performance Versus Targets}
+\label{tab:scorecard}
+\centering\footnotesize
+\begin{tabular}{@{}p{2.85cm}p{1.05cm}p{3.45cm}@{}}
+\toprule
+\textbf{Metric} & \textbf{Target} & \textbf{Achieved} \\
+\midrule
+Queue precision@50 & $>75\%$ & 96\% (90\%@10, 95\%@20) \\
+Recall (after correlation) & $>70\%$ & 100\% \\
+Alert reduction & $\geq40\%$ & 88.6\% (4{,}638 $\rightarrow$ 529) \\
+Correlation (V-measure) & high & 0.93 (H 0.88, C 0.99) \\
+Calibration error & low & 0.016 max, ECE 0.0054 \\
+Lead over daily scan & real time & 17.9 h (INC-0230); median 15.5 h \\
+LLM triage & structured & 263 incidents; all schema-valid \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig_funnel}
+\caption{Alert-reduction funnel on the benchmark. Flags are tripwire hits or ensemble candidates; incidents are time-gated graph components.}
+\label{fig:funnel}
+\end{figure}
+
+\subsection{Ablation Study}
+Table~\ref{tab:ablation} and Fig.~\ref{fig:ablation} isolate the contribution of each stage. Tripwires alone attain 72.5\% recall at 43.5\% event precision. The Stage-1 ensemble raises recall to 84.2\% while precision falls to 31.1\%, as expected for a recall-first filter. Cohort suppression removes routine tagged daytime activity and raises precision to 33.6\% without loss of recall. Graph correlation with one-hop bridges recovers every remaining risky event (100\% recall) and reduces alerts by 88.6\%; because bridges also admit benign linking events, event precision falls to 24.1\%. Post-clustering risk fusion recovers precision at the incident level: 68.4\% at the conservative HIGH cut-off (99.4\% recall) and 96\% within the top 50 of the ranked queue.
+
+\begin{table}[!t]
+\caption{Stage-by-Stage Ablation (9{,}857 Events, 17.3\% Risky)}
+\label{tab:ablation}
+\centering\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Configuration} & \textbf{Precision} & \textbf{Recall} & \textbf{Alert red.} \\
+\midrule
+Tripwires only & 43.5\% & 72.5\% & 38\% \\
++ Stage-1 anomaly ensemble & 31.1\% & 84.2\% & 0\% \\
++ Stage-2 cohort suppression & 33.6\% & 84.2\% & 8\% \\
++ Graph correlation (event) & 24.1\% & 100.0\% & 89\% \\
++ Risk fusion (band $\geq$ HIGH) & 68.4\% & 99.4\% & 89\% \\
+\midrule
+Ranked queue (precision@50) & \textbf{96.0\%} & --- & 89\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.92\textwidth]{fig_ablation}
+\caption{Stage-by-stage ablation. Recall rises from 72.5\% to 100\% through one-hop bridge expansion, alert reduction reaches 88.6\%, and incident-level risk fusion recovers precision.}
+\label{fig:ablation}
+\end{figure*}
+
+\subsection{Ranking Quality and Calibration}
+Analysts work the queue from the highest score downward, so ranking quality is the operative measure. Of the 529 incidents, 181 have ground-truth severity of at least HIGH. Precision at rank $K$ (Fig.~\ref{fig:pak}) is 90\% at $K=10$, 95\% at $K=20$ and 96\% at $K=50$, and remains at or above the 75\% target for every $K\leq126$. Fig.~\ref{fig:calibration} compares predicted probabilities with observed risky rates over ten decile bins; the maximum deviation is 0.016, the expected calibration error is 0.0054, and the Brier score improves from 0.123 for the raw fused score to 0.100 after calibration.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig_precision_at_k}
+\caption{Precision and recall over the top-$K$ ranked incidents (181 incidents have ground-truth severity $\geq$ HIGH).}
+\label{fig:pak}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig_calibration}
+\caption{Reliability of out-of-fold stratified isotonic calibration over ten decile bins (9{,}857 events); marker area is proportional to the number of events.}
+\label{fig:calibration}
+\end{figure}
+
+\subsection{Detection Latency}
+For every CRITICAL or HIGH incident, the lead time is the interval between the incident's last event and the next 00:00~UTC inventory scan. The median lead is 15.5~h and the mean is 14.1~h (Fig.~\ref{fig:lead}); the median incident lasts 2.0~min, so in every case the activity had ended before the scan. Replaying the densest cryptocurrency-mining campaign (INC-0230, 46 events) against a virtual clock shows Sentinel raising the incident 17.9~h before the next daily scan. In live mode the incident is raised within one engine cycle of the triggering record's arrival; on the same virtual machine a cycle over a window of about 1{,}600 events takes approximately 3~s.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig_lead_time}
+\caption{Lead time of Sentinel over a daily scan for the 263 CRITICAL and HIGH incidents.}
+\label{fig:lead}
+\end{figure}
+
+\subsection{Canonical Scenario Recovery and LLM Triage}
+Table~\ref{tab:canonical} reports how the four hand-built incidents are recovered. INC-A collapses 40 alerts into one incident, INC-B and INC-C are each recovered as one incident, and INC-C links Okta and CloudTrail events across sources. The two INC-D events remain in separate incidents, so the credential-abuse event is not absorbed by the surrounding 40-pod autoscaling storm; the broad role binding is ranked HIGH by its tripwire, whereas the preceding \texttt{AssumeRole} call remains LOW. Live triage of all 263 CRITICAL and HIGH incidents passed schema validation in 100\% of cases, assigned at least one MITRE technique to every incident (most frequently T1496 Resource Hijacking, T1610 Deploy Container and T1078 Valid Accounts) and reported a mean confidence of 0.852.
+
+\begin{table}[!t]
+\caption{Canonical Scenario Recovery}
+\label{tab:canonical}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}\begin{tabular}{@{}llrrl@{}}
+\toprule
+\textbf{ID} & \textbf{Scenario} & \textbf{Events} & \textbf{Inc.} & \textbf{Band} \\
+\midrule
+INC-A & Crypto-mining hijack & 40 & 1 & HIGH \\
+INC-B & Exposed debug pod & 3 & 1 & CRITICAL \\
+INC-C & Federated PII exfiltration & 7 & 1 & HIGH \\
+INC-D & Buried credential theft & 2 & 2 & HIGH, LOW \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Reproducibility}
+A dedicated module recomputes every metric, table and figure of this section from the pipeline artifacts, and the SOC console renders the same values as interactive charts with the generating code and command. A consistency test fails if any headline number reported here diverges from the implementation; the full suite of 68 tests passes.
+
+\section{Discussion, Limitations and Future Work}
+Three failures during development shaped the final design. First, the ensemble alone reached only 44.8\% recall, because the identity-anomaly attack forms a dense, uniform cluster rather than sparse outliers; the \texttt{unknown}-cohort tripwire raised pre-correlation recall to 84.2\%. Second, an entity-node graph merged unrelated scaling bursts across days through a single \texttt{replicaset-controller} vertex; the time-gated event-node graph removed these oversized incidents. Third, plain $k$-fold calibration occasionally produced folds with few positives at a 17.3\% base rate, which stratified folds eliminated.
+
+The design extends beyond the benchmark: stateless artifact hand-offs map onto Kafka or Kinesis topics, cohort baselines keep state independent of identity churn, time and namespace gates bound graph memory to concurrent activity, and caching restricts LLM calls to novel high-severity incidents. The burst tripwire is deliberately broad and fires on legitimate autoscaling (17.9\% precision); its false positives are removed only at the ranking stage. The principal limitation is that the quantitative evaluation relies on synthetic telemetry, although its schemas and timing are realistic. Future work includes evaluation on production multi-cluster logs through the live connectors, online learning of cohorts, feedback of analyst verdicts into suppression thresholds, and adapters for Azure Activity Log and Google Cloud Audit Logs.
+
+\section{Conclusion}
+Detecting threats in short-lived cloud and Kubernetes workloads requires judging events by their context rather than by their volume. Sentinel combines behavioral cohort baselines, deterministic tripwires, an unsupervised Isolation Forest and ECOD ensemble, time-gated event-node graph correlation, post-clustering isotonic risk calibration and schema-constrained LLM triage. On a volume-matched twin-scenario benchmark of 9{,}857 events, it attains 100\% recall, reduces raw alerts by 88.6\%, delivers 96\% precision at rank 50 and reports transient attacks up to 17.9 hours before a daily scan, while running on commodity CPU hardware in batch or live mode.
+
+\begin{thebibliography}{99}
+\footnotesize
+\bibitem{burns2016borg} B. Burns, B. Grant, D. Oppenheimer, E. Brewer, and J. Wilkes, ``Borg, Omega, and Kubernetes,'' \emph{Commun. ACM}, vol. 59, no. 5, pp. 50--57, May 2016.
+\bibitem{jonas2019serverless} E. Jonas \emph{et al.}, ``Cloud programming simplified: A Berkeley view on serverless computing,'' arXiv:1902.03383, Feb. 2019.
+\bibitem{nist80053} National Institute of Standards and Technology, \emph{Security and Privacy Controls for Information Systems and Organizations}, NIST SP 800-53, Rev. 5, Sep. 2020.
+\bibitem{cisk8s} Center for Internet Security, \emph{CIS Kubernetes Benchmark}, v1.9, 2024.
+\bibitem{alahmadi2022falsepositives} B. A. Alahmadi, L. Axon, and I. Martinovic, ``99\% false positives: A qualitative study of SOC analysts' perspectives on security alarms,'' in \emph{Proc. 31st USENIX Security Symp.}, Boston, MA, USA, Aug. 2022, pp. 2783--2800.
+\bibitem{sundaramurthy2015burnout} S. C. Sundaramurthy \emph{et al.}, ``A human capital model for mitigating security analyst burnout,'' in \emph{Proc. 11th Symp. Usable Privacy and Security (SOUPS)}, Ottawa, Canada, Jul. 2015, pp. 347--359.
+\bibitem{shamim2020xi} M. S. I. Shamim, F. A. Bhuiyan, and A. Rahman, ``XI commandments of Kubernetes security: A systematization of knowledge related to Kubernetes security practices,'' in \emph{Proc. IEEE Secure Development Conf. (SecDev)}, 2020.
+\bibitem{rahman2023misconfig} A. Rahman, S. I. Shamim, D. B. Bose, and R. Pandita, ``Security misconfigurations in open source Kubernetes manifests: An empirical study,'' \emph{ACM Trans. Softw. Eng. Methodol.}, vol. 32, no. 4, 2023, doi: 10.1145/3579639.
+\bibitem{kubeguard2025} O. Sgan Cohen, E. Malul, Y. Meidan, I. Maimon, D. Mimran, Y. Elovici, and A. Shabtai, ``KubeGuard: LLM-assisted Kubernetes hardening via configuration files and runtime logs analysis,'' arXiv:2509.04191, Sep. 2025.
+\bibitem{chandola2009anomaly} V. Chandola, A. Banerjee, and V. Kumar, ``Anomaly detection: A survey,'' \emph{ACM Comput. Surv.}, vol. 41, no. 3, Art. 15, Jul. 2009.
+\bibitem{he2016experience} S. He, J. Zhu, P. He, and M. R. Lyu, ``Experience report: System log analysis for anomaly detection,'' in \emph{Proc. IEEE 27th Int. Symp. Software Reliability Engineering (ISSRE)}, Ottawa, Canada, Oct. 2016, pp. 207--218.
+\bibitem{du2017deeplog} M. Du, F. Li, G. Zheng, and V. Srikumar, ``DeepLog: Anomaly detection and diagnosis from system logs through deep learning,'' in \emph{Proc. ACM Conf. Computer and Communications Security (CCS)}, Dallas, TX, USA, Oct. 2017, pp. 1285--1298.
+\bibitem{landauer2020logclustering} M. Landauer, F. Skopik, M. Wurzenberger, and A. Rauber, ``System log clustering approaches for cyber security applications: A survey,'' \emph{Comput. Secur.}, vol. 92, Art. 101739, May 2020.
+\bibitem{liu2008iforest} F. T. Liu, K. M. Ting, and Z.-H. Zhou, ``Isolation forest,'' in \emph{Proc. 8th IEEE Int. Conf. Data Mining (ICDM)}, Pisa, Italy, Dec. 2008, pp. 413--422.
+\bibitem{hariri2021eif} S. Hariri, M. Carrasco Kind, and R. J. Brunner, ``Extended isolation forest,'' \emph{IEEE Trans. Knowl. Data Eng.}, vol. 33, no. 4, pp. 1479--1489, Apr. 2021.
+\bibitem{li2023ecod} Z. Li, Y. Zhao, X. Hu, N. Botta, C. Ionescu, and G. H. Chen, ``ECOD: Unsupervised outlier detection using empirical cumulative distribution functions,'' \emph{IEEE Trans. Knowl. Data Eng.}, vol. 35, no. 12, pp. 12181--12193, Dec. 2023.
+\bibitem{pedregosa2011sklearn} F. Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Mach. Learn. Res.}, vol. 12, pp. 2825--2830, 2011.
+\bibitem{zhao2019pyod} Y. Zhao, Z. Nasrullah, and Z. Li, ``PyOD: A Python toolbox for scalable outlier detection,'' \emph{J. Mach. Learn. Res.}, vol. 20, no. 96, pp. 1--7, 2019.
+\bibitem{ning2002correlation} P. Ning, Y. Cui, and D. S. Reeves, ``Constructing attack scenarios through correlation of intrusion alerts,'' in \emph{Proc. 9th ACM Conf. Computer and Communications Security (CCS)}, Washington, DC, USA, Nov. 2002, pp. 245--254.
+\bibitem{julisch2003clustering} K. Julisch, ``Clustering intrusion detection alarms to support root cause analysis,'' \emph{ACM Trans. Inf. Syst. Secur.}, vol. 6, no. 4, pp. 443--471, Nov. 2003.
+\bibitem{valeur2004correlation} F. Valeur, G. Vigna, C. Kruegel, and R. A. Kemmerer, ``A comprehensive approach to intrusion detection alert correlation,'' \emph{IEEE Trans. Dependable Secure Comput.}, vol. 1, no. 3, pp. 146--169, Jul. 2004.
+\bibitem{hossain2017sleuth} M. N. Hossain \emph{et al.}, ``SLEUTH: Real-time attack scenario reconstruction from COTS audit data,'' in \emph{Proc. 26th USENIX Security Symp.}, Vancouver, Canada, Aug. 2017, pp. 487--504.
+\bibitem{milajerdi2019holmes} S. M. Milajerdi, R. Gjomemo, B. Eshete, R. Sekar, and V. N. Venkatakrishnan, ``HOLMES: Real-time APT detection through correlation of suspicious information flows,'' in \emph{Proc. IEEE Symp. Security and Privacy (S\&P)}, San Francisco, CA, USA, May 2019, pp. 1137--1152.
+\bibitem{hassan2019nodoze} W. U. Hassan, S. Guo, D. Li, Z. Chen, K. Jee, Z. Li, and A. Bates, ``NoDoze: Combatting threat alert fatigue with automated provenance triage,'' in \emph{Proc. Network and Distributed System Security Symp. (NDSS)}, San Diego, CA, USA, Feb. 2019.
+\bibitem{hassan2020tactical} W. U. Hassan, A. Bates, and D. Marino, ``Tactical provenance analysis for endpoint detection and response systems,'' in \emph{Proc. IEEE Symp. Security and Privacy (S\&P)}, San Francisco, CA, USA, May 2020, pp. 1172--1189.
+\bibitem{freitas2024graphweaver} S. Freitas and A. Gharib, ``GraphWeaver: Billion-scale cybersecurity incident correlation,'' arXiv:2406.01842, Jun. 2024.
+\bibitem{platt1999probabilistic} J. C. Platt, ``Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods,'' in \emph{Advances in Large Margin Classifiers}, A. J. Smola \emph{et al.}, Eds. Cambridge, MA, USA: MIT Press, 1999, pp. 61--74.
+\bibitem{zadrozny2002transforming} B. Zadrozny and C. Elkan, ``Transforming classifier scores into accurate multiclass probability estimates,'' in \emph{Proc. 8th ACM SIGKDD Int. Conf. Knowledge Discovery and Data Mining}, Edmonton, Canada, Jul. 2002, pp. 694--699.
+\bibitem{niculescu2005predicting} A. Niculescu-Mizil and R. Caruana, ``Predicting good probabilities with supervised learning,'' in \emph{Proc. 22nd Int. Conf. Machine Learning (ICML)}, Bonn, Germany, Aug. 2005, pp. 625--632.
+\bibitem{guo2017calibration} C. Guo, G. Pleiss, Y. Sun, and K. Q. Weinberger, ``On calibration of modern neural networks,'' in \emph{Proc. 34th Int. Conf. Machine Learning (ICML)}, Sydney, Australia, Aug. 2017, pp. 1321--1330.
+\bibitem{zhao2025triage} G. Zhao, Y. Zhang, C. Tian, D. Xie, H. Liu, and B. Wang, ``Information-dense reasoning for efficient and auditable security alert triage,'' arXiv:2512.08169, Dec. 2025.
+\bibitem{kramer2025llmir} D. Kramer, L. Rosique, A. Narotam, E. Bursztein, P. G. Kelley, K. Thomas, and A. Woodruff, ``Integrating large language models into security incident response,'' in \emph{Proc. 21st Symp. Usable Privacy and Security (SOUPS)}, Seattle, WA, USA, Aug. 2025, pp. 133--148.
+\bibitem{mitreattack} MITRE Corporation, ``MITRE ATT\&CK enterprise matrix: Cloud and containers,'' 2025. [Online]. Available: \url{https://attack.mitre.org/}
+\bibitem{hagberg2008networkx} A. A. Hagberg, D. A. Schult, and P. J. Swart, ``Exploring network structure, dynamics, and function using NetworkX,'' in \emph{Proc. 7th Python in Science Conf. (SciPy)}, Pasadena, CA, USA, Aug. 2008, pp. 11--15.
+\bibitem{rosenberg2007vmeasure} A. Rosenberg and J. Hirschberg, ``V-measure: A conditional entropy-based external cluster evaluation measure,'' in \emph{Proc. Joint Conf. Empirical Methods in Natural Language Processing and Computational Natural Language Learning (EMNLP-CoNLL)}, Prague, Czech Republic, Jun. 2007, pp. 410--420.
+\bibitem{awscloudtrail} Amazon Web Services, ``AWS CloudTrail user guide: LookupEvents and CloudTrail record contents,'' 2025. [Online]. Available: \url{https://docs.aws.amazon.com/awscloudtrail/latest/userguide/}
+\bibitem{k8saudit} The Kubernetes Authors, ``Auditing,'' Kubernetes documentation, 2025. [Online]. Available: \url{https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/}
+\end{thebibliography}
+
+\end{document}

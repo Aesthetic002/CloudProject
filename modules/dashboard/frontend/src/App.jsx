@@ -13,6 +13,8 @@ import Reports from "./pages/Reports";
 import Notifications from "./pages/Notifications";
 import Settings from "./pages/Settings";
 import KubernetesOps from "./pages/KubernetesOps";
+import ResearchEvidence from "./pages/ResearchEvidence";
+import LiveMonitor from "./pages/LiveMonitor";
 
 export default function App() {
   return (
@@ -29,6 +31,8 @@ export default function App() {
                 <Route path="analytics" element={<Analytics />} />
                 <Route path="chat" element={<Chat />} />
                 <Route path="kubernetes" element={<KubernetesOps />} />
+                <Route path="live" element={<LiveMonitor />} />
+                <Route path="evidence" element={<ResearchEvidence />} />
                 <Route path="reports" element={<Reports />} />
                 <Route path="notifications" element={<Notifications />} />
                 <Route path="settings" element={<Settings />} />

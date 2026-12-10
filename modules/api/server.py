@@ -12,6 +12,9 @@ Serves:
   - /api/k8s/ingest         Real-time audit.k8s.io/v1 log normalization, cohort & risk scoring
   - /api/chat               Interactive AI Security Copilot with investigative tools
   - /ws/stream              WebSocket live telemetry streamer (uses Stage-1 enrich_stream)
+  - /api/live/*, /ws/live   Live detection: rolling-window pipeline over simulated or real sources
+                            (AWS CloudTrail LookupEvents, Kubernetes audit webhook, Okta System Log)
+  - /api/paper              Paper-evidence metrics (every figure/table of the IEEE paper)
 """
 from __future__ import annotations
 
@@ -23,7 +26,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -45,7 +48,7 @@ DATA_JSON_DIR = REPO_ROOT / "modules" / "dashboard" / "frontend" / "public" / "d
 PROCESSED_DIR = REPO_ROOT / "data" / "processed"
 FEEDBACK_FILE = PROCESSED_DIR / "analyst_feedback.json"
 
-ALLOWED_DATASETS = {"incidents", "events", "metrics", "reports", "notifications", "replay"}
+ALLOWED_DATASETS = {"incidents", "events", "metrics", "reports", "notifications", "replay", "paper"}
 ALLOWED_VERDICTS = {"true_positive", "false_positive", "benign_autoscale"}
 
 app = FastAPI(
@@ -319,6 +322,135 @@ async def ws_stream(websocket: WebSocket) -> None:
             await websocket.send_json({"type": "error", "detail": str(exc)})
         except Exception:
             pass
+
+
+# --------------------------------------------------------------------------- live detection
+import os  # noqa: E402
+import threading  # noqa: E402
+
+from modules.live.sources import ATTACKS, k8s_webhook_records, sources_from_env  # noqa: E402
+
+_LIVE: dict[str, Any] = {"engine": None, "thread": None, "running": False,
+                         "interval_s": float(os.getenv("LIVE_TICK_SECONDS", "5"))}
+
+
+def _live_engine():
+    if _LIVE["engine"] is None:
+        from modules.live.engine import LiveEngine
+        _LIVE["engine"] = LiveEngine(sources_from_env(),
+                                     window_min=int(os.getenv("LIVE_WINDOW_MIN", "90")))
+        _LIVE["engine"].backfill(int(os.getenv("LIVE_BACKFILL_MIN", "30")))
+    return _LIVE["engine"]
+
+
+def _live_loop() -> None:
+    eng = _live_engine()
+    while _LIVE["running"]:
+        try:
+            eng.tick()
+        except Exception as exc:  # keep the loop alive; surface the error in the snapshot
+            eng.errors.append(f"tick: {type(exc).__name__}: {exc}")
+        import time as _t
+        _t.sleep(_LIVE["interval_s"])
+
+
+def _live_start() -> None:
+    if _LIVE["running"]:
+        return
+    _LIVE["running"] = True
+    _LIVE["thread"] = threading.Thread(target=_live_loop, name="live-engine", daemon=True)
+    _LIVE["thread"].start()
+
+
+@app.on_event("startup")
+def _maybe_start_live() -> None:
+    if os.getenv("LIVE_AUTOSTART", "1") == "1":
+        _live_start()
+
+
+class LiveControl(BaseModel):
+    running: Optional[bool] = None
+    interval_s: Optional[float] = Field(default=None, ge=1, le=60)
+    events_per_min: Optional[float] = Field(default=None, ge=1, le=600)
+    attack_prob: Optional[float] = Field(default=None, ge=0, le=1)
+
+
+class LiveInject(BaseModel):
+    scenario: str
+
+
+@app.get("/api/live/snapshot")
+def live_snapshot() -> dict[str, Any]:
+    eng = _live_engine()
+    snap = dict(eng.snapshot)
+    snap["running"] = _LIVE["running"]
+    snap["interval_s"] = _LIVE["interval_s"]
+    snap["enabled_sources"] = list(eng.sources)
+    return snap
+
+
+@app.post("/api/live/control")
+def live_control(req: LiveControl) -> dict[str, Any]:
+    eng = _live_engine()
+    if req.interval_s:
+        _LIVE["interval_s"] = req.interval_s
+    sim = eng.sources.get("simulated")
+    if sim is not None and req.events_per_min:
+        sim.events_per_min = req.events_per_min
+    if sim is not None and req.attack_prob is not None:
+        sim.attack_prob = req.attack_prob
+    if req.running is True:
+        _live_start()
+    elif req.running is False:
+        _LIVE["running"] = False
+    return {"running": _LIVE["running"], "interval_s": _LIVE["interval_s"],
+            "events_per_min": getattr(sim, "events_per_min", None), "attack_prob": getattr(sim, "attack_prob", None)}
+
+
+@app.post("/api/live/inject")
+def live_inject(req: LiveInject) -> dict[str, Any]:
+    if req.scenario not in ATTACKS:
+        raise HTTPException(status_code=400, detail=f"scenario must be one of {list(ATTACKS)}")
+    try:
+        return _live_engine().inject(req.scenario)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/live/k8s-audit")
+def live_k8s_audit(body: Any = Body(default=None)) -> dict[str, Any]:
+    """Kubernetes API-server audit webhook backend target (audit.k8s.io/v1 EventList)."""
+    recs = k8s_webhook_records(body)
+    n = _live_engine().ingest(recs, via="k8s_webhook")
+    return {"accepted": n, "received": len(recs)}
+
+
+@app.post("/api/live/ingest/{source}")
+def live_ingest(source: str, body: Any = Body(default=None)) -> dict[str, Any]:
+    """Generic push ingestion of native records: source in cloudtrail | k8s_audit | idp_session.
+    Accepts one record, a list, or a CloudTrail {"Records": [...]} file (as delivered to S3)."""
+    if source not in ("cloudtrail", "k8s_audit", "idp_session"):
+        raise HTTPException(status_code=400, detail="unknown source")
+    items = body.get("Records") if isinstance(body, dict) and "Records" in body else body
+    items = items if isinstance(items, list) else [items]
+    n = _live_engine().ingest([(source, r) for r in items if isinstance(r, dict)], via=f"push:{source}")
+    return {"accepted": n, "received": len(items)}
+
+
+@app.websocket("/ws/live")
+async def ws_live(websocket: WebSocket) -> None:
+    """Push the live snapshot every time the engine completes a tick."""
+    await websocket.accept()
+    last = None
+    try:
+        while True:
+            snap = live_snapshot()
+            if snap.get("now") != last:
+                last = snap.get("now")
+                await websocket.send_json(snap)
+            await asyncio.sleep(1.0)
+    except WebSocketDisconnect:
+        return
 
 
 def main() -> None:

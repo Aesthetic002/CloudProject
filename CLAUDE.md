@@ -36,7 +36,11 @@ modules/
   llm_triage/                     DONE — structured triage narratives (gpt-4o-mini, cached)
   dashboard/                      DONE — React/Vite/Tailwind SOC console + build.py JSON export
     frontend/                     React app (npm); public/data/ holds the exported JSON
-tests/                           pytest suite (50 tests: 6 stage0 + 9 stage1 + 8 stage2 + 8 stage3 + 9 stage4 + 10 stage5)
+  paper_evidence/                 DONE — computes every IEEE-paper number/figure -> paper.json + docs/paper/figures
+  live/                           DONE — live connectors + micro-batch engine behind /api/live/* and /app/live
+  api/                            DONE — FastAPI + WebSocket backend (python -m modules.api.server, port 8000)
+tests/                           pytest suite (68 tests: 6 stage0 + 9 stage1 + 8 stage2 + 8 stage3 + 9 stage4 + 10 stage5
+                                  + 6 api + 6 live + 6 paper-consistency)
 ```
 
 ## Common development tasks
@@ -51,7 +55,7 @@ python modules/data_simulation/validate.py           # 16-check dataset gate (ex
 python -m modules.ingest_enrich.build               # normalize → data/processed/events_enriched.parquet
 
 # Run tests
-python -m pytest tests/ -q                          # full suite (50 passed)
+python -m pytest tests/ -q                          # full suite (68 passed)
 python -m pytest tests/test_stage0.py -q            # stage zero only
 python -m pytest tests/test_stage1.py -q            # stage one only
 python -m pytest tests/test_stage1.py::test_confusability_preserved -q  # single test
@@ -59,6 +63,13 @@ python -m pytest tests/test_stage1.py::test_confusability_preserved -q  # single
 # Stage 6 dashboard (React console fed by static JSON)
 python -m modules.dashboard.build                   # export data/processed/*.parquet -> frontend/public/data/*.json
 cd modules/dashboard/frontend && npm install && npm run dev   # console at http://localhost:5173/app
+
+# IEEE paper evidence (docs/paper/main.tex): numbers + figures + console Research Evidence page data
+python -m modules.paper_evidence.build              # -> docs/paper/figures/, data/processed/paper_metrics.json, public/data/paper.json
+cd docs/paper && latexmk -pdf main.tex              # rebuild the paper PDF (copy to frontend/public/paper.pdf)
+
+# Live data (Live Monitor at /app/live) — see docs/live_data.md for connectors
+python -m modules.api.server                        # FastAPI + live engine on :8000 (LIVE_SOURCES=simulated by default)
 
 # Report figures (publication PNGs for docs/report.md, slides, demo video)
 python -m modules.dashboard.figures.build_all       # render all PNGs -> docs/figures/ (run dashboard.build first for the MITRE figure)
