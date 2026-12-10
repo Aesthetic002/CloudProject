@@ -656,6 +656,8 @@ and show the pipeline on live data instead of only the static benchmark.
    calibrator fitted once on benchmark labels (`data/processed/live_calibrator.json`). New **Live
    Monitor** page (`/app/live`). Note: the live clock is real UTC, so off-hours windows disable cohort
    suppression by design (UI shows a note). Docs + further ideas: `docs/live_data.md`.
+   Live latency excludes records pre-filled by the startup backfill; incidents formed before any live
+   record arrived show "—" instead of a latency (median ≈ one pipeline pass, ~3–5 s).
 5. `run.sh` gained step 8 (paper evidence); `boto3` added to requirements; README updated (paper↔project
    table, live data, corrected funnel). Tests: **68 passed** (50 stage + 6 api + 6 live + 6 paper-consistency); `vite build` green.
 

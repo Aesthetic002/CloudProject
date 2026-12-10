@@ -66,6 +66,10 @@ def _clean(o):
     return o
 
 
+def _median_or_none(xs: list) -> float | None:
+    return float(np.median(xs)) if xs else None
+
+
 class LiveEngine:
     def __init__(self, sources: list, window_min: int = 90, max_events: int = 4000):
         self.sources = {getattr(s, "name", f"src{i}"): s for i, s in enumerate(sources)}
@@ -83,6 +87,7 @@ class LiveEngine:
         self.started = datetime.now(timezone.utc)
         self.last_tick_ms = 0.0
         self.errors: deque[str] = deque(maxlen=10)
+        self.backfilled: set[str] = set()   # record_ids pre-filled at startup (excluded from latency)
 
     # ------------------------------------------------------------------ ingestion
     def ingest(self, records: list[tuple[str, dict]], via: str) -> int:
@@ -171,10 +176,15 @@ class LiveEngine:
             m = by_id.loc[members]
             first_event = m["event_time"].min()
             detected = pd.Timestamp(self.first_seen[lid])
-            arrived = pd.to_datetime(m["_arrived"], utc=True).min()
+            live_m = m[~m.index.isin(self.backfilled)]
+            arrived = pd.to_datetime(live_m["_arrived"], utc=True).min() if len(live_m) else pd.NaT
             # pipeline latency: first member record received -> incident raised (engine cost);
             # end-to-end latency: first member event happened -> incident raised (+ source delivery lag)
-            latency_s = max(0.0, (detected - arrived).total_seconds()) if pd.notna(arrived) else 0.0
+            # None when every member was pre-filled by backfill (not a real arrival -> detection path)
+            # (also None when the incident already existed before any live member arrived)
+            latency_s = (detected - arrived).total_seconds() if pd.notna(arrived) else None
+            if latency_s is not None and latency_s < 0:
+                latency_s = None
             e2e_s = max(0.0, (detected - first_event).total_seconds())
             actions = Counter(m["action"]).most_common(3)
             scen = Counter(s for s in m["_scenario"].dropna())
@@ -187,7 +197,7 @@ class LiveEngine:
                 "namespaces": list(r.namespaces)[:3], "top_actions": [a for a, _ in actions],
                 "tripwire_hits": int(r.tripwire_hits),
                 "first_event": first_event.isoformat(), "last_event": m["event_time"].max().isoformat(),
-                "detected_at": self.first_seen[lid], "detection_latency_s": round(latency_s, 1),
+                "detected_at": self.first_seen[lid], "detection_latency_s": None if latency_s is None else round(latency_s, 1),
                 "end_to_end_latency_s": round(e2e_s, 1),
                 "injected_scenario": scen.most_common(1)[0][0] if scen else None,
             })
@@ -222,8 +232,9 @@ class LiveEngine:
                 "incident": self._live_id(e.incident_id, inc, by_id) if isinstance(e.incident_id, str) else None,
             } for e in recent.itertuples()],
             "timeline": list(self.timeline),
-            "median_latency_s": float(np.median([i["detection_latency_s"] for i in out_inc
-                                                 if i["risk_band"] in ("HIGH", "CRITICAL")] or [0.0])),
+            "median_latency_s": _median_or_none([i["detection_latency_s"] for i in out_inc
+                                                 if i["risk_band"] in ("HIGH", "CRITICAL")
+                                                 and i["detection_latency_s"] is not None]),
         })
         return base
 
@@ -249,7 +260,9 @@ class LiveEngine:
         sim._last = start
         n = 0
         for i in range(1, minutes + 1):
+            before = len(self.rows)
             n += self.ingest(sim.poll(start + timedelta(minutes=i)), via="simulated")
+            self.backfilled.update(r["record_id"] for r in list(self.rows)[before:])
         return n
 
     # ------------------------------------------------------------------ control
